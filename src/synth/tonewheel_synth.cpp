@@ -1,0 +1,661 @@
+/************************************************************
+ * Tonewheel Organ Synthesizer Engine - Implementation
+ * Phase 1: Foundation - Stub Implementation
+ ************************************************************/
+
+#include "tonewheel_synth.h"
+#include "../leslie/leslie.h"
+#include "../reverb/reverb.h"
+#include <cmath>
+#include <algorithm>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+namespace tonewheel {
+
+TonewheelSynth::TonewheelSynth(double sampleRate, size_t maxBlockSize)
+    : sampleRate_(sampleRate)
+    , maxBlockSize_(maxBlockSize)
+    , numActiveNotes_(0)
+    , tremulantPhase_(0.0)
+    , leslie_(nullptr)
+    , reverb_(nullptr) {
+    
+    // Initialize arrays
+    wheelPhase_.fill(0.0);
+    wheelLevel_.fill(0.0);
+    wheelTargetLevel_.fill(0.0);
+    wheelTransientCounter_.fill(0);
+    wheelLevelStep_.fill(0.0);
+    activeNotes_.fill(-1);
+    
+    // Calculate increments
+    phaseIncrement_ = static_cast<double>(TABLE_SIZE) / sampleRate_;
+    tremulantIncrement_ = static_cast<double>(TREM_SIZE) / sampleRate_;
+    
+    // Initialize all subsystems
+    initializeTables();
+    initializeTonewheels();
+    initializeChorus();
+    initializeTremulant();
+    initializeWireMatrix();
+    initializeCrosstalk();
+    initializeCompressor();
+    allocateEffects();
+    
+    // Initialize smoothed parameters
+    params_.drawbarsSmoothed.fill(0.8f);
+    for (int i = 0; i < NUM_DRAWBARS; ++i) {
+        params_.drawbars[i].store(0.8f);
+    }
+}
+
+TonewheelSynth::~TonewheelSynth() {
+    delete leslie_;
+    delete reverb_;
+}
+
+void TonewheelSynth::initializeTables() {
+    // Initialize sine table
+    for (size_t i = 0; i <= TABLE_SIZE; ++i) {
+        sineTable_[i] = static_cast<float>(std::sin(2.0 * M_PI * i / TABLE_SIZE));
+    }
+    
+    // Gear ratios for 12-tone equal temperament
+    gearRatios_ = {{
+        0.817307692f,  // C
+        0.865853659f,  // C#
+        0.917808219f,  // D
+        0.972222222f,  // D#
+        1.030000000f,  // E
+        1.090909091f,  // F
+        1.156250000f,  // F#
+        1.225000000f,  // G
+        1.297297297f,  // G#
+        1.375000000f,  // A
+        1.456521739f,  // A#
+        1.542857143f   // B
+    }};
+}
+
+void TonewheelSynth::initializeTonewheels() {
+    // Initialize wheel frequencies
+    int k = 0;
+    int octave = 1;
+    
+    // Main 91 wheels (7 octaves of 12 + extras)
+    for (int i = 0; i < 7; ++i) {
+        octave *= 2;
+        for (int j = 0; j < 12; ++j) {
+            wheelFrequency_[k++] = 20.0f * octave * gearRatios_[j];
+        }
+    }
+    
+    // Top octave extras
+    octave = 192;
+    for (int i = 0; i < 7; ++i) {
+        wheelFrequency_[k++] = 20.0f * octave * gearRatios_[5 + i];
+    }
+}
+
+void TonewheelSynth::initializeChorus() {
+    // Initialize chorus frequencies (detuned versions of upper wheels)
+    float deltaFreq = 0.8f / 100.0f;
+    for (int i = 0; i < 12; ++i) {
+        chorusFreqLow_[i] = wheelFrequency_[55 + i] * (1.0f - deltaFreq);
+        chorusFreqHigh_[i] = wheelFrequency_[55 + i] * (1.0f + deltaFreq);
+        chorusPhaseLow_[i] = 0.0;
+        chorusPhaseHigh_[i] = 0.0;
+    }
+    
+    deltaFreq = 0.4f / 100.0f;
+    for (int i = 12; i < CHORUS_WHEELS; ++i) {
+        chorusFreqLow_[i] = wheelFrequency_[55 + i] * (1.0f - deltaFreq);
+        chorusFreqHigh_[i] = wheelFrequency_[55 + i] * (1.0f + deltaFreq);
+        chorusPhaseLow_[i] = 0.0;
+        chorusPhaseHigh_[i] = 0.0;
+    }
+}
+
+void TonewheelSynth::initializeTremulant() {
+    // Initialize tremulant waveform (TREM_SIZE = 48)
+    float wave[48] = {
+        0.0f, 0.0f, 0.0f, 0.0f,
+        0.0022222222f, 0.0022222222f, 0.0022222222f, 0.0022222222f,
+        0.0088888889f, 0.0088888889f, 0.0088888889f, 0.0088888889f,
+        0.0222222222f, 0.0222222222f, 0.0222222222f, 0.0222222222f,
+        0.0472222222f, 0.0472222222f, 0.0472222222f, 0.0472222222f,
+        0.1138888889f, 0.1138888889f, 0.1138888889f, 0.1138888889f,
+        1.0f, 1.0f, 1.0f, 1.0f,
+        0.1138888889f, 0.1138888889f, 0.1138888889f, 0.1138888889f,
+        0.0472222222f, 0.0472222222f, 0.0472222222f, 0.0472222222f,
+        0.0222222222f, 0.0222222222f, 0.0222222222f, 0.0222222222f,
+        0.0088888889f, 0.0088888889f, 0.0088888889f, 0.0088888889f,
+        0.0022222222f, 0.0022222222f, 0.0022222222f, 0.0022222222f
+    };
+    for (size_t i = 0; i < TREM_SIZE; ++i) {
+        tremulantWave_[i] = wave[i];
+    }
+    tremulantPhase_ = 0.0;
+}
+
+void TonewheelSynth::initializeWireMatrix() {
+    // Wire matrix: 61 notes × 9 drawbars
+    // Format: {S, S3, F, 2, 3, 4, 5, 6, 8} for each note
+    // Note indices 0-60 correspond to MIDI 36-96 (C2 to C7)
+    
+    short baseMatrix[NUM_NOTES][NUM_DRAWBARS] = {
+        // C2 (index 0, MIDI 36)
+        {1,  20, 13, 25, 32, 37, 41, 44, 49},    // C2
+        {2,  21, 14, 26, 33, 38, 42, 45, 50},    // C#2
+        {3,  22, 15, 27, 34, 39, 43, 46, 51},    // D2
+        {4,  23, 16, 28, 35, 40, 44, 47, 52},    // D#2
+        {5,  24, 17, 29, 36, 41, 45, 48, 53},    // E2
+        {6,  25, 18, 30, 37, 42, 46, 49, 54},    // F2
+        {7,  26, 19, 31, 38, 43, 47, 50, 55},    // F#2
+        {8,  27, 20, 32, 39, 44, 48, 51, 56},    // G2
+        {9,  28, 21, 33, 40, 45, 49, 52, 57},    // G#2
+        {10, 29, 22, 34, 41, 46, 50, 53, 58},    // A2
+        {11, 30, 23, 35, 42, 47, 51, 54, 59},    // A#2
+        {12, 31, 24, 36, 43, 48, 52, 55, 60},    // B2
+        {13, 32, 25, 37, 44, 49, 53, 56, 61},    // C3
+        {14, 33, 26, 38, 45, 50, 54, 57, 62},
+        {15, 34, 27, 39, 46, 51, 55, 58, 63},
+        {16, 35, 28, 40, 47, 52, 56, 59, 64},
+        {17, 36, 29, 41, 48, 53, 57, 60, 65},
+        {18, 37, 30, 42, 49, 54, 58, 61, 66},
+        {19, 38, 31, 43, 50, 55, 59, 62, 67},
+        {20, 39, 32, 44, 51, 56, 60, 63, 68},
+        {21, 40, 33, 45, 52, 57, 61, 64, 69},
+        {22, 41, 34, 46, 53, 58, 62, 65, 70},
+        {23, 42, 35, 47, 54, 59, 63, 66, 71},
+        {24, 43, 36, 48, 55, 60, 64, 67, 72},
+        {25, 44, 37, 49, 56, 61, 65, 68, 73},    // C4
+        {26, 45, 38, 50, 57, 62, 66, 69, 74},
+        {27, 46, 39, 51, 58, 63, 67, 70, 75},
+        {28, 47, 40, 52, 59, 64, 68, 71, 76},
+        {29, 48, 41, 53, 60, 65, 69, 72, 77},
+        {30, 49, 42, 54, 61, 66, 70, 73, 78},
+        {31, 50, 43, 55, 62, 67, 71, 74, 79},
+        {32, 51, 44, 56, 63, 68, 72, 75, 80},
+        {33, 52, 45, 57, 64, 69, 73, 76, 81},
+        {34, 53, 46, 58, 65, 70, 74, 77, 82},
+        {35, 54, 47, 59, 66, 71, 75, 78, 83},
+        {36, 55, 48, 60, 67, 72, 76, 79, 84},
+        {37, 56, 49, 61, 68, 73, 77, 80, 85},    // C5
+        {38, 57, 50, 62, 69, 74, 78, 81, 86},
+        {39, 58, 51, 63, 70, 75, 79, 82, 87},
+        {40, 59, 52, 64, 71, 76, 80, 83, 88},
+        {41, 60, 53, 65, 72, 77, 81, 84, 89},
+        {42, 61, 54, 66, 73, 78, 82, 85, 90},
+        {43, 62, 55, 67, 74, 79, 83, 86, 91},
+        {44, 63, 56, 68, 75, 80, 84, 87, 68},
+        {45, 64, 57, 69, 76, 81, 85, 88, 69},
+        {46, 65, 58, 70, 77, 82, 86, 89, 70},
+        {47, 66, 59, 71, 78, 83, 87, 90, 71},
+        {48, 67, 60, 72, 79, 84, 88, 91, 72},
+        {49, 68, 61, 73, 80, 85, 89, 80, 73},    // C6
+        {50, 69, 62, 74, 81, 86, 90, 81, 74},
+        {51, 70, 63, 75, 82, 87, 91, 82, 75},
+        {52, 71, 64, 76, 83, 88, 80, 83, 76},
+        {53, 72, 65, 77, 84, 89, 81, 84, 77},
+        {54, 73, 66, 78, 85, 90, 82, 85, 78},
+        {55, 74, 67, 79, 86, 91, 83, 86, 79},
+        {56, 75, 68, 80, 87, 80, 84, 87, 80},
+        {57, 76, 69, 81, 88, 81, 85, 88, 81},
+        {58, 77, 70, 82, 89, 82, 86, 89, 82},
+        {59, 78, 71, 83, 90, 83, 87, 90, 83},
+        {60, 79, 72, 84, 91, 84, 88, 91, 84},
+        {61, 80, 73, 85, 80, 85, 89, 80, 85}     // C7
+    };
+    
+    // Copy to flat array
+    for (int note = 0; note < NUM_NOTES; ++note) {
+        for (int bar = 0; bar < NUM_DRAWBARS; ++bar) {
+            wireMatrix_[note * NUM_DRAWBARS + bar] = baseMatrix[note][bar];
+        }
+    }
+}
+
+void TonewheelSynth::initializeCrosstalk() {
+    // Crosstalk: each wheel bleeds into another
+    for (int wheel = 0; wheel < NUM_TONEWHEELS; ++wheel) {
+        if (wheel < 36) {
+            crosstalkMap_[wheel] = wheel + 48;
+        } else if (wheel < 41) {
+            crosstalkMap_[wheel] = wheel;
+        } else if (wheel < 48) {
+            crosstalkMap_[wheel] = wheel + 43;
+        } else if (wheel < 84) {
+            crosstalkMap_[wheel] = wheel - 48;
+        } else {
+            crosstalkMap_[wheel] = wheel - 43;
+        }
+    }
+}
+
+void TonewheelSynth::initializeCompressor() {
+    comp_.ratio = 2.5f;
+    comp_.limit = -0.2f;
+    comp_.threshold = -10.0f;
+    comp_.level = 1.0f;
+    comp_.target = 1.0f;
+    comp_.step = 0.0f;
+    comp_.transientMs = 60.0f;
+    comp_.transientSamples = static_cast<int>(std::ceil((comp_.transientMs * sampleRate_) / (maxBlockSize_ * 1000.0f)));
+    comp_.counter = 0;
+}
+
+void TonewheelSynth::allocateEffects() {
+    // Pre-allocate temporary buffers
+    tempBuffer_.resize(maxBlockSize_);
+    leslieBufferL_.resize(maxBlockSize_);
+    leslieBufferR_.resize(maxBlockSize_);
+    
+    // Calculate volume normalization coefficient
+    // Based on: volume_coeff = (1 + chorus_level + tremulant_level + xtalk)
+    // normalized_volume = volume / (9.0 * volume_coeff)
+    volumeCoeff_ = 1.0f + params_.chorusLevel.load() + params_.tremulantLevel.load() + params_.crosstalk.load();
+    normalizedVolume_ = params_.volumeSmoothed / (9.0f * volumeCoeff_);
+    
+    // Create effects instances
+    leslie_ = new leslie_simulator(sampleRate_);
+    
+    // Initialize reverb with default parameters
+    // reverb constructor: (room, damping, dry, wet, buffer_size)
+    reverb_ = new reverb(
+        reverbParams_.room.load(),
+        reverbParams_.damping.load(),
+        reverbParams_.dry.load(),
+        reverbParams_.wet.load(),
+        maxBlockSize_
+    );
+    
+    // Initialize Leslie stereo width
+    leslie_->set_stereo_width(leslieParams_.stereoWidth.load());
+}
+
+//========================================================================
+// Parameter Setters
+//========================================================================
+
+void TonewheelSynth::setDrawbar(int bar, float value) {
+    if (bar >= 0 && bar < NUM_DRAWBARS) {
+        params_.drawbars[bar].store(value);
+    }
+}
+
+void TonewheelSynth::setChorusLevel(float level) {
+    params_.chorusLevel.store(std::max(0.0f, std::min(1.0f, level)));
+}
+
+void TonewheelSynth::setTremulantLevel(float level) {
+    params_.tremulantLevel.store(std::max(0.0f, std::min(1.0f, level)));
+}
+
+void TonewheelSynth::setTremulantFrequency(float freq) {
+    params_.tremulantFreq.store(std::max(0.1f, freq));
+}
+
+void TonewheelSynth::setVolume(float volume) {
+    params_.volume.store(std::max(0.0f, std::min(1.0f, volume)));
+}
+
+void TonewheelSynth::setCrosstalk(float amount) {
+    params_.crosstalk.store(std::max(0.0f, std::min(1.0f, amount)));
+}
+
+void TonewheelSynth::setTransientMs(float ms) {
+    params_.transientMs.store(std::max(0.1f, ms));
+}
+
+void TonewheelSynth::setLeslieEnabled(bool enabled) {
+    leslieParams_.enabled.store(enabled);
+}
+
+void TonewheelSynth::setLeslieSpeed(float slowRpm, float fastRpm) {
+    leslieParams_.slowRpm.store(std::max(1.0f, slowRpm));
+    leslieParams_.fastRpm.store(std::max(1.0f, fastRpm));
+}
+
+void TonewheelSynth::setLeslieSpeedMode(bool fast) {
+    leslieParams_.fastMode.store(fast);
+    // Update leslie target speed
+    float rpm = fast ? leslieParams_.fastRpm.load() : leslieParams_.slowRpm.load();
+    if (leslie_) {
+        leslie_->set_fixed_speeds(rpm, rpm * 0.8f); // Horn faster than drum
+    }
+}
+
+void TonewheelSynth::setLeslieStereoWidth(float width) {
+    leslieParams_.stereoWidth.store(std::max(0.0f, std::min(1.0f, width)));
+    if (leslie_) {
+        leslie_->set_stereo_width(width);
+    }
+}
+
+void TonewheelSynth::setReverbRoom(double room) {
+    reverbParams_.room.store(std::max(0.0, std::min(1.0, room)));
+    // Note: reverb room is constructor-only, would need reverb update method
+}
+
+void TonewheelSynth::setReverbDamping(double damping) {
+    reverbParams_.damping.store(std::max(0.0, std::min(1.0, damping)));
+}
+
+void TonewheelSynth::setReverbDry(double dry) {
+    reverbParams_.dry.store(std::max(0.0, std::min(1.0, dry)));
+}
+
+void TonewheelSynth::setReverbWet(double wet) {
+    reverbParams_.wet.store(std::max(0.0, std::min(1.0, wet)));
+}
+
+void TonewheelSynth::setSampleRate(double sampleRate) {
+    sampleRate_ = sampleRate;
+    phaseIncrement_ = static_cast<double>(TABLE_SIZE) / sampleRate_;
+    tremulantIncrement_ = static_cast<double>(TREM_SIZE) / sampleRate_;
+    
+    // Update transient calculations
+    int trans = static_cast<int>(std::ceil(params_.transientMs.load() * sampleRate_ / (maxBlockSize_ * 1000.0f)));
+    comp_.transientSamples = static_cast<int>(std::ceil((comp_.transientMs * sampleRate_) / (maxBlockSize_ * 1000.0f)));
+}
+
+void TonewheelSynth::reset() {
+    // Reset all state
+    wheelPhase_.fill(0.0);
+    wheelLevel_.fill(0.0);
+    wheelTargetLevel_.fill(0.0);
+    wheelTransientCounter_.fill(0);
+    numActiveNotes_ = 0;
+    activeNotes_.fill(-1);
+    tremulantPhase_ = 0.0;
+    comp_.level = 1.0f;
+    comp_.counter = 0;
+    
+    // Reset effects
+    if (leslie_) {
+        leslie_->stop();
+    }
+}
+
+//========================================================================
+// MIDI Processing (Phase 3 stub)
+//========================================================================
+
+void TonewheelSynth::processMidi(const std::vector<MidiMessage>& messages) {
+    for (const auto& msg : messages) {
+        if (msg.isNoteOn()) {
+            NoteEvent evt{NoteEvent::NoteOn, msg.getNote() - 36, msg.getVelocity() / 127.0f};
+            processNoteEvent(evt);
+        } else if (msg.isNoteOff()) {
+            NoteEvent evt{NoteEvent::NoteOff, msg.getNote() - 36, 0.0f};
+            processNoteEvent(evt);
+        }
+    }
+}
+
+void TonewheelSynth::processNoteEvent(const NoteEvent& event) {
+    int note = event.note;  // 0-60 for MIDI 36-96
+    if (note < 0 || note >= NUM_NOTES) return;
+    
+    int trans = static_cast<int>(std::ceil(params_.transientMs.load() * sampleRate_ / (maxBlockSize_ * 1000.0f)));
+    
+    if (event.type == NoteEvent::NoteOn) {
+        // Check if note already active
+        for (int i = 0; i < numActiveNotes_; ++i) {
+            if (activeNotes_[i] == note) return;  // Already playing
+        }
+        
+        // Add to active notes if space available
+        if (numActiveNotes_ < MAX_ACTIVE_NOTES) {
+            activeNotes_[numActiveNotes_++] = note;
+        }
+        
+        // Set transient counters for attack
+        for (int bar = 0; bar < NUM_DRAWBARS; ++bar) {
+            short wheelIdx = wireMatrix_[note * NUM_DRAWBARS + bar] - 1;
+            short xtalkIdx = crosstalkMap_[wheelIdx];
+            wheelTransientCounter_[wheelIdx] = trans;
+            wheelTransientCounter_[xtalkIdx] = trans;
+        }
+    } else {  // NoteOff
+        // Find and remove note
+        for (int i = 0; i < numActiveNotes_; ++i) {
+            if (activeNotes_[i] == note) {
+                // Shift remaining notes down
+                for (int j = i; j < numActiveNotes_ - 1; ++j) {
+                    activeNotes_[j] = activeNotes_[j + 1];
+                }
+                numActiveNotes_--;
+                activeNotes_[numActiveNotes_] = -1;
+                break;
+            }
+        }
+        
+        // Set transient counters for release
+        for (int bar = 0; bar < NUM_DRAWBARS; ++bar) {
+            short wheelIdx = wireMatrix_[note * NUM_DRAWBARS + bar] - 1;
+            short xtalkIdx = crosstalkMap_[wheelIdx];
+            wheelTransientCounter_[wheelIdx] = trans;
+            wheelTransientCounter_[xtalkIdx] = trans;
+        }
+    }
+    
+    // Recalculate target levels
+    setTargetLevels();
+}
+
+//========================================================================
+// Audio Processing (Phase 2-5 stub)
+//========================================================================
+
+void TonewheelSynth::updateParameterSmoothing() {
+    // Linear interpolation towards target values
+    float smoothing = 1.0f / SMOOTHING_SAMPLES;
+    
+    for (int i = 0; i < NUM_DRAWBARS; ++i) {
+        float target = params_.drawbars[i].load();
+        params_.drawbarsSmoothed[i] += (target - params_.drawbarsSmoothed[i]) * smoothing;
+    }
+    
+    float chorusTarget = params_.chorusLevel.load();
+    params_.chorusLevelSmoothed += (chorusTarget - params_.chorusLevelSmoothed) * smoothing;
+    
+    float tremTarget = params_.tremulantLevel.load();
+    params_.tremulantLevelSmoothed += (tremTarget - params_.tremulantLevelSmoothed) * smoothing;
+    
+    float volTarget = params_.volume.load();
+    params_.volumeSmoothed += (volTarget - params_.volumeSmoothed) * smoothing;
+    
+    float xtalkTarget = params_.crosstalk.load();
+    params_.crosstalkSmoothed += (xtalkTarget - params_.crosstalkSmoothed) * smoothing;
+}
+
+void TonewheelSynth::setTargetLevels() {
+    // Reset all target levels to 0
+    for (int i = 0; i < NUM_TONEWHEELS; ++i) {
+        wheelTargetLevel_[i] = 0.0f;
+    }
+    
+    // Sum contributions from all active notes
+    for (int idx = 0; idx < numActiveNotes_; ++idx) {
+        int note = activeNotes_[idx];
+        if (note >= 0 && note < NUM_NOTES) {
+            for (int bar = 0; bar < NUM_DRAWBARS; ++bar) {
+                short wheelIndex = wireMatrix_[note * NUM_DRAWBARS + bar] - 1;  // 0-based
+                short xtalkWheel = crosstalkMap_[wheelIndex];
+                
+                wheelTargetLevel_[wheelIndex] += params_.drawbarsSmoothed[bar];
+                wheelTargetLevel_[xtalkWheel] += params_.crosstalkSmoothed * params_.drawbarsSmoothed[bar];
+            }
+        }
+    }
+    
+    // Calculate estimated RMS for compressor
+    float estimatedRms = 0.0f;
+    for (int i = 0; i < NUM_TONEWHEELS; ++i) {
+        estimatedRms += wheelTargetLevel_[i] * wheelTargetLevel_[i];
+    }
+    estimatedRms = std::sqrt(estimatedRms) * volumeCoeff_ / 9.0f;
+    applyCompression(estimatedRms);
+}
+
+void TonewheelSynth::setLevelSteps() {
+    int trans = static_cast<int>(std::ceil(params_.transientMs.load() * sampleRate_ / (maxBlockSize_ * 1000.0f)));
+    
+    for (int i = 0; i < NUM_TONEWHEELS; ++i) {
+        if (wheelTransientCounter_[i] == trans) {
+            wheelLevelStep_[i] = (wheelTargetLevel_[i] - wheelLevel_[i]) / (static_cast<double>(maxBlockSize_) * trans);
+            wheelTransientCounter_[i]--;
+        } else if (wheelTransientCounter_[i] > 0) {
+            wheelTransientCounter_[i]--;
+        } else {
+            wheelLevelStep_[i] = 0.0;
+        }
+    }
+    
+    if (comp_.counter == 0) {
+        comp_.step = 0.0f;
+    } else {
+        comp_.counter--;
+    }
+}
+
+float TonewheelSynth::getSineValue(double phase) const {
+    int intIndex = static_cast<int>(std::floor(phase));
+    float residual = static_cast<float>(phase - intIndex);
+    return sineTable_[intIndex] + residual * (sineTable_[intIndex + 1] - sineTable_[intIndex]);
+}
+
+float TonewheelSynth::getTremulantValue(double phase) const {
+    int intIndex = static_cast<int>(std::floor(phase));
+    float residual = static_cast<float>(phase - intIndex);
+    return tremulantWave_[intIndex] + residual * (tremulantWave_[intIndex + 1] - tremulantWave_[intIndex]);
+}
+
+void TonewheelSynth::applyCompression(float estimatedRms) {
+    float db = 20.0f * std::log10(estimatedRms + 1e-100f);
+    
+    if (db < comp_.threshold) {
+        comp_.step = (1.0f - comp_.level) / (comp_.transientSamples * static_cast<int>(maxBlockSize_));
+        comp_.counter = comp_.transientSamples;
+        return;
+    }
+    
+    float targetDb = comp_.threshold + (db - comp_.threshold) / comp_.ratio;
+    if (targetDb > comp_.limit) {
+        targetDb = comp_.limit;
+    }
+    
+    comp_.target = std::pow(10.0f, targetDb / 20.0f) / estimatedRms;
+    comp_.step = (comp_.target - comp_.level) / (comp_.transientSamples * static_cast<int>(maxBlockSize_));
+    comp_.counter = comp_.transientSamples;
+}
+
+float TonewheelSynth::generateSample() {
+    double sample = 0.0;
+    
+    // Mix all 91 tonewheels
+    for (int wheel = 0; wheel < NUM_TONEWHEELS; ++wheel) {
+        wheelLevel_[wheel] += static_cast<float>(wheelLevelStep_[wheel]);
+        sample += wheelLevel_[wheel] * getSineValue(wheelPhase_[wheel]);
+        wheelPhase_[wheel] += wheelFrequency_[wheel] * phaseIncrement_;
+        if (wheelPhase_[wheel] >= TABLE_SIZE) {
+            wheelPhase_[wheel] -= TABLE_SIZE;
+        }
+    }
+    
+    // Add chorus (36 additional oscillators)
+    for (int i = 0; i < CHORUS_WHEELS; ++i) {
+        sample += wheelLevel_[i + 55] * params_.chorusLevelSmoothed * 
+                  (getSineValue(chorusPhaseLow_[i]) + getSineValue(chorusPhaseHigh_[i]));
+        chorusPhaseLow_[i] += chorusFreqLow_[i] * phaseIncrement_;
+        chorusPhaseHigh_[i] += chorusFreqHigh_[i] * phaseIncrement_;
+        if (chorusPhaseLow_[i] >= TABLE_SIZE) chorusPhaseLow_[i] -= TABLE_SIZE;
+        if (chorusPhaseHigh_[i] >= TABLE_SIZE) chorusPhaseHigh_[i] -= TABLE_SIZE;
+    }
+    
+    // Apply tremulant
+    float trem = params_.tremulantLevelSmoothed * getTremulantValue(tremulantPhase_);
+    tremulantPhase_ += params_.tremulantFreq.load() * tremulantIncrement_;
+    if (tremulantPhase_ >= TREM_SIZE) {
+        tremulantPhase_ -= TREM_SIZE;
+    }
+    
+    // Apply compressor level
+    comp_.level += comp_.step;
+    
+    // Final output with volume
+    sample *= normalizedVolume_ * comp_.level * (1.0f + trem);
+    
+    return static_cast<float>(sample);
+}
+
+void TonewheelSynth::processEffects(float* output, size_t frames) {
+    // Temporary double buffers for effects (Leslie and Reverb use double)
+    static thread_local std::vector<double> dblBufferL;
+    static thread_local std::vector<double> dblBufferR;
+    static thread_local std::vector<double> dblReverbIn;
+    static thread_local std::vector<double> dblReverbOut;
+    
+    dblBufferL.resize(frames);
+    dblBufferR.resize(frames);
+    dblReverbIn.resize(frames * 2);
+    dblReverbOut.resize(frames * 2);
+    
+    if (leslieParams_.enabled.load()) {
+        // Convert float to double for Leslie
+        std::vector<double> dblInput(frames);
+        for (size_t i = 0; i < frames; ++i) {
+            dblInput[i] = static_cast<double>(tempBuffer_[i]);
+        }
+        
+        // Process through Leslie (outputs stereo)
+        leslie_->process(dblInput.data(), dblBufferL.data(), dblBufferR.data(), frames);
+        
+        // Convert to planar format for reverb: [L samples, R samples]
+        for (size_t i = 0; i < frames; ++i) {
+            dblReverbIn[i] = dblBufferL[i];
+            dblReverbIn[i + frames] = dblBufferR[i];
+        }
+    } else {
+        // No Leslie - copy mono to both sides in planar format
+        for (size_t i = 0; i < frames; ++i) {
+            dblReverbIn[i] = static_cast<double>(tempBuffer_[i]);
+            dblReverbIn[i + frames] = static_cast<double>(tempBuffer_[i]);
+        }
+    }
+    
+    // Process through reverb (stereo in, stereo out)
+    reverb_->process(dblReverbIn.data(), dblReverbOut.data());
+    
+    // Convert back to float and copy to output (planar format)
+    for (size_t i = 0; i < frames; ++i) {
+        output[i] = static_cast<float>(dblReverbOut[i]);           // Left
+        output[i + frames] = static_cast<float>(dblReverbOut[i + frames]);  // Right
+    }
+}
+
+void TonewheelSynth::process(float* output, size_t frames) {
+    // Update parameter smoothing
+    updateParameterSmoothing();
+    
+    // Calculate target levels from active notes
+    setTargetLevels();
+    
+    // Calculate level steps for smooth transitions
+    setLevelSteps();
+    
+    // Generate mono samples
+    for (size_t i = 0; i < frames; ++i) {
+        tempBuffer_[i] = generateSample();
+    }
+    
+    // Process through effects chain (Leslie + Reverb)
+    processEffects(output, frames);
+}
+
+} // namespace tonewheel
