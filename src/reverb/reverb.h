@@ -55,10 +55,16 @@ class reverb
   // Cross-mix coefficients for stereo width (hardcoded at 15%)
   static constexpr double cross_mix = 0.15;
 
+  // Scratch buffers, preallocated so the audio thread never allocates.
+  std::vector<double> temp_left;
+  std::vector<double> temp_right;
+  std::vector<double> cross_left;
+  std::vector<double> cross_right;
+
 public:
   reverb(double room, double damping, double dry, double wet, size_t buffer_size);
 
-  // Planar format: input[0..buffer_size-1] = left, input[buffer_size..2*buffer_size-1] = right
-  // Same for output
-  void process(const double *input, double *output);
+  // Planar stereo: input/output hold n_samples of L followed by n_samples of R.
+  // The block size is explicit (it need not match the size passed to the ctor).
+  void process(const double *input, double *output, size_t n_samples);
 };

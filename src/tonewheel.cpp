@@ -16,6 +16,10 @@
 #include <signal.h>
 #include <cstring>
 #include <stdint.h>
+#include <vector>
+#if defined(__SSE__)
+#include <xmmintrin.h>
+#endif
 
 #include "adsr.h"
 #include "RtAudio.h"
@@ -438,15 +442,23 @@ inline double get_sample()
 inline int wave(void *outputBuffer, void *inputBuffer, unsigned int nBufferFrames,
                 double streamTime, RtAudioStreamStatus status, void *userData)
 {
-    std::vector<unsigned char> message;
+#if defined(__SSE__)
+    // Flush denormals in the audio thread so decaying tails cannot cause CPU
+    // spikes (and thus dropouts) long after the keys are released.
+    _mm_setcsr(_mm_getcsr() | 0x8040); // FTZ | DAZ
+#endif
     double *bufferL = (double *)outputBuffer;
     double *bufferR = bufferL + nBufferFrames;
     if (status)
         std::cout << "Stream underflow detected!" << std::endl;
 
-    // Get mono samples
+    // Get mono samples. Reuse a thread-local scratch buffer: no heap allocation
+    // on the audio thread (the old code allocated a vector every callback).
+    static thread_local std::vector<double> temp_buffer;
+    if (temp_buffer.size() < nBufferFrames)
+        temp_buffer.resize(nBufferFrames);
+
     set_level_steps();
-    std::vector<double> temp_buffer(nBufferFrames);
     for (unsigned int i = 0; i < nBufferFrames; i++)
         temp_buffer[i] = get_sample();
 
@@ -468,7 +480,7 @@ inline int wave(void *outputBuffer, void *inputBuffer, unsigned int nBufferFrame
     // Apply reverb after Leslie. reverb::process() is planarly stereo: from the
     // output base pointer it reads/writes L at [0..n) and R at [n..2n), so this
     // single call already processes both channels (do not call it twice).
-    _rev->process(bufferL, bufferL);
+    _rev->process(bufferL, bufferL, nBufferFrames);
     return 0;
 }
 

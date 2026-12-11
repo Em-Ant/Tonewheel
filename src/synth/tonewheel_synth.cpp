@@ -629,8 +629,8 @@ void TonewheelSynth::processEffects(float* output, size_t frames) {
         }
     }
     
-    // Process through reverb (stereo in, stereo out)
-    reverb_->process(dblReverbIn.data(), dblReverbOut.data());
+    // Process through reverb (stereo in, stereo out); pass the actual block size
+    reverb_->process(dblReverbIn.data(), dblReverbOut.data(), frames);
     
     // Convert back to float and copy to output (planar format)
     for (size_t i = 0; i < frames; ++i) {

@@ -1,4 +1,5 @@
 #include "reverb.h"
+#include <algorithm>
 
 comb_filter::comb_filter(double gain, double damping, size_t buffer_size)
     : gain(gain),
@@ -71,7 +72,9 @@ void all_pass_filter::process(double const *input,
 reverb::reverb(double room, double damping,
                double dry, double wet, size_t buffer_size)
     : buffer_size(buffer_size), dry(dry), wet(wet),
-      room(room), damping(damping)
+      room(room), damping(damping),
+      temp_left(buffer_size), temp_right(buffer_size),
+      cross_left(buffer_size), cross_right(buffer_size)
 {
   constexpr double all_pass_gain = 0.5;
 
@@ -109,24 +112,31 @@ reverb::reverb(double room, double damping,
   all_pass_filters_right.push_back(all_pass_filter(all_pass_gain, 343));
 };
 
-void reverb::process(const double *input, double *output)
+void reverb::process(const double *input, double *output, size_t n_samples)
 {
-  // Planar format: input[0..buffer_size-1] = left, input[buffer_size..2*buffer_size-1] = right
+  // Planar stereo: [0..n_samples) = left, [n_samples..2*n_samples) = right.
   const double *input_left = input;
-  const double *input_right = input + buffer_size;
+  const double *input_right = input + n_samples;
   double *output_left = output;
-  double *output_right = output + buffer_size;
+  double *output_right = output + n_samples;
 
-  // Temporary buffers for reverb processing
-  std::vector<double> temp_left(buffer_size, 0.0);
-  std::vector<double> temp_right(buffer_size, 0.0);
-  std::vector<double> cross_left(buffer_size);
-  std::vector<double> cross_right(buffer_size);
+  // Grow scratch buffers only if a larger block arrives (not on the hot path).
+  if (temp_left.size() < n_samples)
+  {
+    temp_left.resize(n_samples);
+    temp_right.resize(n_samples);
+    cross_left.resize(n_samples);
+    cross_right.resize(n_samples);
+  }
+
+  // Comb filters accumulate into these, so clear the used span first.
+  std::fill(temp_left.begin(), temp_left.begin() + n_samples, 0.0);
+  std::fill(temp_right.begin(), temp_right.begin() + n_samples, 0.0);
 
   // Apply cross-mix for stereo width
   // L_mix = L_in + cross_mix * R_in
   // R_mix = R_in + cross_mix * L_in
-  for (size_t i = 0; i < buffer_size; i++)
+  for (size_t i = 0; i < n_samples; i++)
   {
     cross_left[i] = input_left[i] + cross_mix * input_right[i];
     cross_right[i] = input_right[i] + cross_mix * input_left[i];
@@ -135,31 +145,31 @@ void reverb::process(const double *input, double *output)
   // Process parallel comb filters for left channel
   for (comb_filter &comb : comb_filters_left)
   {
-    comb.process(cross_left.data(), temp_left.data(), buffer_size);
+    comb.process(cross_left.data(), temp_left.data(), n_samples);
   }
 
   // Process parallel comb filters for right channel
   for (comb_filter &comb : comb_filters_right)
   {
-    comb.process(cross_right.data(), temp_right.data(), buffer_size);
+    comb.process(cross_right.data(), temp_right.data(), n_samples);
   }
 
   // Process series all-pass filters for left channel
   for (all_pass_filter &all_pass : all_pass_filters_left)
   {
-    all_pass.process(temp_left.data(), temp_left.data(), buffer_size);
+    all_pass.process(temp_left.data(), temp_left.data(), n_samples);
   }
 
   // Process series all-pass filters for right channel
   for (all_pass_filter &all_pass : all_pass_filters_right)
   {
-    all_pass.process(temp_right.data(), temp_right.data(), buffer_size);
+    all_pass.process(temp_right.data(), temp_right.data(), n_samples);
   }
 
   // Normalize and mix
   double scale = 1.0 / comb_filters_left.size();
 
-  for (size_t i = 0; i < buffer_size; i++)
+  for (size_t i = 0; i < n_samples; i++)
   {
     double wet_left = temp_left[i] * scale * wet;
     double wet_right = temp_right[i] * scale * wet;
