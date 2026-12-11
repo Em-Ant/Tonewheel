@@ -2,7 +2,6 @@
 #include "../utils/circular_buffer.h"
 #include <algorithm>
 #include <cmath>
-#include <iostream>
 
 constexpr double SPEED_OF_SOUND = 343.0;
 
@@ -57,6 +56,10 @@ void leslie_simulator::set_physical_parameters(double horn_radius, double drum_r
     this->drum_radius = drum_radius;
     this->mic_distance = mic_dist;
     this->mic_angle = mic_angle;
+
+    // mic_angle changed, so the left/right mic angles (derived from it) must be
+    // recomputed; otherwise they stay stale until the next set_stereo_width().
+    set_stereo_width(stereo_width);
 
     // Geometry changed: make sure the delay lines still fit every tap.
     resize_delay_buffers();
@@ -132,14 +135,14 @@ void leslie_simulator::set_stereo_width(double width)
 
 void leslie_simulator::set_fixed_speeds(double horn_rpm, double drum_rpm)
 {
-    target_horn_speed = horn_rpm * 2.0 * M_PI / 60.0;
-    target_drum_speed = drum_rpm * 2.0 * M_PI / 60.0;
+    target_horn_speed.store(horn_rpm * 2.0 * M_PI / 60.0);
+    target_drum_speed.store(drum_rpm * 2.0 * M_PI / 60.0);
 }
 
 void leslie_simulator::stop()
 {
-    target_horn_speed = 0.0;
-    target_drum_speed = 0.0;
+    target_horn_speed.store(0.0);
+    target_drum_speed.store(0.0);
 }
 
 double leslie_simulator::calculate_distance(
@@ -165,32 +168,36 @@ void leslie_simulator::process(const double *input, double *output_left, double 
 {
     double time_step = 1.0 / sample_rate;
 
+    // Snapshot the targets once per block: they are set from the MIDI thread.
+    const double target_horn = target_horn_speed.load();
+    const double target_drum = target_drum_speed.load();
+
     for (size_t i = 0; i < n_samples; i++)
     {
         // Update speeds towards targets (physics-based acceleration/deceleration)
-        double delta_horn = target_horn_speed - current_horn_speed;
+        double delta_horn = target_horn - current_horn_speed;
         if (delta_horn != 0.0)
         {
             double rate = (delta_horn > 0.0) ? (1.0 / accel_time) : (1.0 / decel_time);
             current_horn_speed += delta_horn * rate * time_step;
             // Clamp to prevent overshoot
-            if ((delta_horn > 0.0 && current_horn_speed > target_horn_speed) ||
-                (delta_horn < 0.0 && current_horn_speed < target_horn_speed))
+            if ((delta_horn > 0.0 && current_horn_speed > target_horn) ||
+                (delta_horn < 0.0 && current_horn_speed < target_horn))
             {
-                current_horn_speed = target_horn_speed;
+                current_horn_speed = target_horn;
             }
         }
 
-        double delta_drum = target_drum_speed - current_drum_speed;
+        double delta_drum = target_drum - current_drum_speed;
         if (delta_drum != 0.0)
         {
             double rate = (delta_drum > 0.0) ? (1.0 / accel_time) : (1.0 / decel_time);
             current_drum_speed += delta_drum * rate * time_step;
             // Clamp to prevent overshoot
-            if ((delta_drum > 0.0 && current_drum_speed > target_drum_speed) ||
-                (delta_drum < 0.0 && current_drum_speed < target_drum_speed))
+            if ((delta_drum > 0.0 && current_drum_speed > target_drum) ||
+                (delta_drum < 0.0 && current_drum_speed < target_drum))
             {
-                current_drum_speed = target_drum_speed;
+                current_drum_speed = target_drum;
             }
         }
 

@@ -50,7 +50,7 @@ inline T circular_buffer<T>::read_at_N() const noexcept
 template <typename T>
 T circular_buffer<T>::read_at(size_t delay) const
 {
-  if (delay < 0 || delay >= buffer_size)
+  if (delay >= buffer_size)
   {
     throw std::runtime_error("circular buffer delay index out of range");
   }

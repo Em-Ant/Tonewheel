@@ -1,6 +1,7 @@
 #ifndef LESLIE_H
 #define LESLIE_H
 
+#include <atomic>
 #include <cmath>
 #include <memory>
 
@@ -99,8 +100,10 @@ private:
     double current_drum_angle;
     double current_horn_speed; // rad/s
     double current_drum_speed; // rad/s
-    double target_horn_speed;  // rad/s
-    double target_drum_speed;  // rad/s
+    // Target speeds are written from the MIDI thread and read on the audio
+    // thread, so they must be atomic (current speeds are audio-thread only).
+    std::atomic<double> target_horn_speed; // rad/s
+    std::atomic<double> target_drum_speed; // rad/s
     double accel_time;         // seconds
     double decel_time;         // seconds
 
