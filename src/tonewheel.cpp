@@ -297,9 +297,8 @@ int hammond_initialize()
 
     _rev = std::unique_ptr<reverb>(new reverb(rev_time, rev_damping, dry_rev, wet_rev, buf_size));
 
-    // Initialize Leslie simulator
+    // Initialize Leslie simulator (its constructor already applies the 122 preset)
     _leslie = std::unique_ptr<leslie_simulator>(new leslie_simulator(sample_rate));
-    _leslie->set_leslie_122_preset();
 
     // Set initial Leslie speed
     current_leslie_speed = leslie_initial_speed;
@@ -466,7 +465,9 @@ inline int wave(void *outputBuffer, void *inputBuffer, unsigned int nBufferFrame
         }
     }
 
-    // Apply reverb after Leslie (buffer is planar: L then R)
+    // Apply reverb after Leslie. reverb::process() is planarly stereo: from the
+    // output base pointer it reads/writes L at [0..n) and R at [n..2n), so this
+    // single call already processes both channels (do not call it twice).
     _rev->process(bufferL, bufferL);
     return 0;
 }
