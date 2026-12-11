@@ -90,16 +90,16 @@ double leslie_simulator::calculate_delay_samples(
     return (distance / SPEED_OF_SOUND) * sample_rate;
 }
 
-double leslie_simulator::apply_tone_filter(double input, double angle)
+double leslie_simulator::apply_tone_filter(double input, double angle, double mic_ang, double &state)
 {
-    double direction = std::cos(angle - mic_angle);
+    double direction = std::cos(angle - mic_ang);
     double brightness = 0.5 * (1.0 + direction);
     double cutoff_hz = min_horn_cutoff + brightness * (max_horn_cutoff - min_horn_cutoff);
     cutoff_hz = std::max(200.0, std::min(cutoff_hz, sample_rate * 0.45));
 
     double p = std::exp(-2.0 * M_PI * cutoff_hz / sample_rate);  // bigger cutoff => smaller p => more open
-    horn_tone_state = (1.0 - p) * input + p * horn_tone_state;
-    return horn_tone_state;
+    state = (1.0 - p) * input + p * state;
+    return state;
 }
 
 void leslie_simulator::process(const double *input, double *output_left, double *output_right, size_t n_samples)
@@ -168,9 +168,9 @@ void leslie_simulator::process(const double *input, double *output_left, double 
         double drum_out_left = drum_delay->read_at(drum_delay_left);
         double drum_out_right = drum_delay->read_at(drum_delay_right);
 
-        // Apply tone filter (same for both channels, based on horn angle)
-        horn_out_left = apply_tone_filter(horn_out_left, current_horn_angle);
-        horn_out_right = apply_tone_filter(horn_out_right, current_horn_angle);
+        // Apply tone filter (per-channel state, each with its own mic angle)
+        horn_out_left = apply_tone_filter(horn_out_left, current_horn_angle, mic_angle_left, horn_tone_state_l);
+        horn_out_right = apply_tone_filter(horn_out_right, current_horn_angle, mic_angle_right, horn_tone_state_r);
 
         // Calculate amplitude modulation separately for each mic position
         // Horn: directional source with stronger modulation (0.4 to 1.0 range)

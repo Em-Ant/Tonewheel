@@ -78,7 +78,9 @@ private:
     double horn_crossover_freq;
     double drum_crossover_freq;
 
-    double horn_tone_state = 0.0;
+    // Per-channel tone-filter states (each mic has its own propagation filter)
+    double horn_tone_state_l = 0.0;
+    double horn_tone_state_r = 0.0;
 
     // Tone filter parameters (you can make these configurable later)
     double min_horn_cutoff = 3000.0;  // Hz when horn faces cabinet
@@ -87,7 +89,7 @@ private:
     // Physics update
     double calculate_delay_samples(
         double angle, double radius, double mic_dist, double mic_ang) const;
-    double apply_tone_filter(double input, double angle);
+    double apply_tone_filter(double input, double angle, double mic_ang, double &state);
 
 public:
     leslie_simulator(double sample_rate);
