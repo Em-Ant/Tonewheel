@@ -5,7 +5,6 @@
 #include <iostream>
 
 constexpr double SPEED_OF_SOUND = 343.0;
-constexpr size_t MAX_DELAY_SAMPLES = 500; // Maximum delay in samples
 
 leslie_simulator::leslie_simulator(double sample_rate)
     : sample_rate(sample_rate),
@@ -24,11 +23,15 @@ leslie_simulator::leslie_simulator(double sample_rate)
       target_drum_speed(0.0),
       accel_time(1.8),
       decel_time(2.5),
-      horn_delay(new circular_buffer<double>(static_cast<size_t>(500))),
-      drum_delay(new circular_buffer<double>(static_cast<size_t>(500))),
       horn_crossover_freq(800.0),
       drum_crossover_freq(800.0)
 {
+    init_reflections();
+
+    // Size the delay lines from the geometry (direct path + reflection taps) so
+    // read_at never runs past the end, including at 96/192 kHz.
+    resize_delay_buffers();
+
     set_leslie_122_preset();
 
     // Initialize microphone angles based on stereo width
@@ -54,6 +57,65 @@ void leslie_simulator::set_physical_parameters(double horn_radius, double drum_r
     this->drum_radius = drum_radius;
     this->mic_distance = mic_dist;
     this->mic_angle = mic_angle;
+
+    // Geometry changed: make sure the delay lines still fit every tap.
+    resize_delay_buffers();
+}
+
+void leslie_simulator::init_reflections()
+{
+    // Reflection points spread around the rear/sides of the cabinet. Paths are
+    // always longer than the direct path, and each sweeps differently with the
+    // rotation, so the taps de-correlate instead of just comb-filtering.
+    reflections[0] = { 5.0 * M_PI / 6.0, 0.95, 0.30 };  // 150 deg, left-rear wall
+    reflections[1] = {-5.0 * M_PI / 6.0, 0.95, 0.20 };  // 210 deg, right-rear wall
+    reflections[2] = { M_PI,             1.05, 0.12 };  // 180 deg, back wall
+}
+
+size_t leslie_simulator::max_delay_samples() const
+{
+    double max_source_radius = std::max(horn_radius, drum_radius);
+    double max_path = mic_distance + max_source_radius; // direct path
+
+    for (int k = 0; k < num_reflections; ++k)
+    {
+        // Upper bound from the triangle inequality for source -> reflection -> mic.
+        double leg_source = reflections[k].distance + max_source_radius;
+        double leg_mic = reflections[k].distance + mic_distance;
+        max_path = std::max(max_path, leg_source + leg_mic);
+    }
+
+    return static_cast<size_t>(std::ceil(max_path / SPEED_OF_SOUND * sample_rate)) + 4;
+}
+
+void leslie_simulator::resize_delay_buffers()
+{
+    size_t needed = max_delay_samples();
+    if (needed == delay_buffer_size)
+        return;
+
+    delay_buffer_size = needed;
+    horn_delay.reset(new circular_buffer<double>(needed));
+    drum_delay.reset(new circular_buffer<double>(needed));
+}
+
+double leslie_simulator::reflection_output(const circular_buffer<double> &line,
+                                           double source_angle, double source_radius,
+                                           double mic_ang) const
+{
+    double sum = 0.0;
+
+    for (int k = 0; k < num_reflections; ++k)
+    {
+        double leg_source = calculate_distance(source_angle, source_radius,
+                                               reflections[k].distance, reflections[k].angle);
+        double leg_mic = calculate_distance(reflections[k].angle, reflections[k].distance,
+                                            mic_distance, mic_ang);
+        double delay_samples = (leg_source + leg_mic) / SPEED_OF_SOUND * sample_rate;
+        sum += reflections[k].gain * line.read_at(delay_samples);
+    }
+
+    return sum;
 }
 
 void leslie_simulator::set_stereo_width(double width)
@@ -165,11 +227,16 @@ void leslie_simulator::process(const double *input, double *output_left, double 
         double drum_delay_left = drum_dist_left / SPEED_OF_SOUND * sample_rate;
         double drum_delay_right = drum_dist_right / SPEED_OF_SOUND * sample_rate;
 
-        // Read delayed signals with interpolation for each channel
-        double horn_out_left = horn_delay->read_at(horn_delay_left);
-        double horn_out_right = horn_delay->read_at(horn_delay_right);
-        double drum_out_left = drum_delay->read_at(drum_delay_left);
-        double drum_out_right = drum_delay->read_at(drum_delay_right);
+        // Read delayed signals with interpolation for each channel, adding the
+        // cabinet early reflections (multiple Doppler-shifted paths -> chorus).
+        double horn_out_left = horn_delay->read_at(horn_delay_left) +
+                               reflection_output(*horn_delay, current_horn_angle, horn_radius, mic_angle_left);
+        double horn_out_right = horn_delay->read_at(horn_delay_right) +
+                                reflection_output(*horn_delay, current_horn_angle, horn_radius, mic_angle_right);
+        double drum_out_left = drum_delay->read_at(drum_delay_left) +
+                               reflection_output(*drum_delay, current_drum_angle, drum_radius, mic_angle_left);
+        double drum_out_right = drum_delay->read_at(drum_delay_right) +
+                                reflection_output(*drum_delay, current_drum_angle, drum_radius, mic_angle_right);
 
         // Apply tone filter (per-channel state, each with its own mic angle)
         horn_out_left = apply_tone_filter(horn_out_left, current_horn_angle, mic_angle_left, horn_tone_state_l);

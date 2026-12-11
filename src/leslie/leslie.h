@@ -86,10 +86,31 @@ private:
     double min_horn_cutoff = 3000.0;  // Hz when horn faces cabinet
     double max_horn_cutoff = 12000.0; // Hz when horn faces mic
 
+    // Cabinet early reflections. Each tap follows a source -> reflection point ->
+    // mic path, so it inherits its own Doppler shift from the rotation; summing a
+    // few of them gives the "chorus" richness of multiple reflected paths.
+    struct reflection_point
+    {
+        double angle;    // reflection point angle in the horizontal plane (rad)
+        double distance; // reflection point distance from the cabinet centre (m)
+        double gain;     // linear gain of this reflected path
+    };
+    static constexpr int num_reflections = 3;
+    reflection_point reflections[num_reflections];
+
+    size_t delay_buffer_size = 0; // current delay-line capacity in samples
+
     // Physics update
     double calculate_distance(
         double angle, double radius, double mic_dist, double mic_ang) const;
     double apply_tone_filter(double input, double angle, double mic_ang, double &state);
+
+    void init_reflections();
+    void resize_delay_buffers();
+    size_t max_delay_samples() const;
+    double reflection_output(const circular_buffer<double> &line,
+                             double source_angle, double source_radius,
+                             double mic_ang) const;
 
 public:
     leslie_simulator(double sample_rate);
