@@ -64,10 +64,14 @@ void adsr::key_pressed(short note, short velocity)
 
 void adsr::key_released(short note, short velocity)
 {
+    // NOTE: do not overwrite keyArray[note].velocity here — get_level() scales
+    // by it, so zeroing it on note-off made the level drop to 0 instantly and
+    // skipped the release ramp entirely (audible click). Keep the press velocity
+    // and just enter RELEASE; current_level then ramps down at release_slope.
+    (void)velocity;
 
     if(percussion == NO_PERCUSSION)
     {
-        keyArray[note].velocity = velocity;
         keyArray[note].status = RELEASE ;
     }
 }
