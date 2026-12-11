@@ -9,7 +9,7 @@ leslie_simulator::leslie_simulator(double sample_rate)
     : sample_rate(sample_rate),
       horn_radius(0.12),
       drum_radius(0.18),
-      mic_distance(0.8),
+      mic_distance(0.5),
       mic_angle(M_PI / 6),
       mic_angle_left(M_PI / 4),
       mic_angle_right(-M_PI / 4),
@@ -45,7 +45,7 @@ void leslie_simulator::set_leslie_122_preset()
 {
     horn_radius = 0.12;
     drum_radius = 0.18;
-    mic_distance = 0.8;
+    mic_distance = 0.5;
     mic_angle = M_PI / 6;
 }
 
@@ -70,9 +70,12 @@ void leslie_simulator::init_reflections()
     // Reflection points spread around the rear/sides of the cabinet. Paths are
     // always longer than the direct path, and each sweeps differently with the
     // rotation, so the taps de-correlate instead of just comb-filtering.
-    reflections[0] = { 5.0 * M_PI / 6.0, 0.95, 0.30 };  // 150 deg, left-rear wall
-    reflections[1] = {-5.0 * M_PI / 6.0, 0.95, 0.20 };  // 210 deg, right-rear wall
-    reflections[2] = { M_PI,             1.05, 0.12 };  // 180 deg, back wall
+    // Gains halved from the original 0.30/0.20/0.12: at full strength the
+    // (largely common-mode) reflected paths wash out the direct rotating
+    // stereo image and read as a diffuse chorus effect.
+    reflections[0] = { 5.0 * M_PI / 6.0, 0.95, 0.15 };  // 150 deg, left-rear wall
+    reflections[1] = {-5.0 * M_PI / 6.0, 0.95, 0.10 };  // 210 deg, right-rear wall
+    reflections[2] = { M_PI,             1.05, 0.06 };  // 180 deg, back wall
 }
 
 size_t leslie_simulator::max_delay_samples() const
@@ -126,8 +129,12 @@ void leslie_simulator::set_stereo_width(double width)
     stereo_width = std::max(0.0, std::min(1.0, width));
     // Calculate microphone angles based on stereo width
     // Width 0.0 = both mics at center (mono)
-    // Width 1.0 = mics at +/- 30 degrees from center (60 degree spread)
-    double angle_spread = M_PI / 3.0 * stereo_width; // 60 degrees max spread
+    // Width 1.0 = mics opposite each other (180 degree spread)
+    // Default 0.7 = 126 degrees: the L/R modulation phase differs by
+    // ~126 degrees of rotation, which is what makes the image travel
+    // around instead of pulsing in place. (The old 60-degree cap gave
+    // a ~35-55 degree phase difference -- a flat, tremolo-like image.)
+    double angle_spread = M_PI * stereo_width;
     // Symmetric around mic_angle reference
     mic_angle_left = mic_angle + angle_spread / 2.0;
     mic_angle_right = mic_angle - angle_spread / 2.0;
@@ -254,9 +261,9 @@ void leslie_simulator::process(const double *input, double *output_left, double 
         // directivity term on top; the drum is treated as omnidirectional and so
         // varies purely with 1/d.
         double horn_amp_left = (mic_distance / horn_dist_left) *
-                               (0.85 + 0.15 * std::cos(current_horn_angle - mic_angle_left));
+                               (0.70 + 0.30 * std::cos(current_horn_angle - mic_angle_left));
         double horn_amp_right = (mic_distance / horn_dist_right) *
-                                (0.85 + 0.15 * std::cos(current_horn_angle - mic_angle_right));
+                                (0.70 + 0.30 * std::cos(current_horn_angle - mic_angle_right));
         double drum_amp_left = mic_distance / drum_dist_left;
         double drum_amp_right = mic_distance / drum_dist_right;
 
