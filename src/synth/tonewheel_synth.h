@@ -60,7 +60,7 @@ public:
     void process(float* output, size_t frames);
 
     // Parameter Setters (thread-safe, smoothed internally)
-    void setDrawbar(int bar, float value);           // bar 0-8, value 0.0-8.0
+    void setDrawbar(int bar, float value);           // bar 0-8, value 0.0-0.8 (digit/10, as in the original)
     void setChorusLevel(float level);                // 0.0 - 1.0
     void setTremulantLevel(float level);             // 0.0 - 1.0
     void setTremulantFrequency(float freq);          // Hz
@@ -131,7 +131,7 @@ private:
     //========================================================================
     // Tremulant State
     //========================================================================
-    std::array<float, TREM_SIZE> tremulantWave_;
+    std::array<float, TREM_SIZE + 1> tremulantWave_; // +1: interpolation reads wave[intIndex + 1] at phase 47.x (index 48 must be valid, as in the original 49-entry table)
     double tremulantPhase_;
 
     //========================================================================

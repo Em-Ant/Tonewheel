@@ -8,6 +8,9 @@
 #include "../reverb/reverb.h"
 #include <cmath>
 #include <algorithm>
+#if defined(__SSE__)
+#include <xmmintrin.h>
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -58,9 +61,12 @@ TonewheelSynth::~TonewheelSynth() {
 }
 
 void TonewheelSynth::initializeTables() {
-    // Initialize sine table
+    // Initialize sine table. The 0.048 second-harmonic term is part of the
+    // original's timbre (tonewheel.cpp hammond_initialize()); omitting it
+    // measurably changes the harmonic spectrum.
     for (size_t i = 0; i <= TABLE_SIZE; ++i) {
-        sineTable_[i] = static_cast<float>(std::sin(2.0 * M_PI * i / TABLE_SIZE));
+        sineTable_[i] = static_cast<float>(std::sin(2.0 * M_PI * i / TABLE_SIZE)
+                                           + 0.048 * std::sin(4.0 * M_PI * i / TABLE_SIZE));
     }
     
     // Gear ratios for 12-tone equal temperament
@@ -121,7 +127,7 @@ void TonewheelSynth::initializeChorus() {
 
 void TonewheelSynth::initializeTremulant() {
     // Initialize tremulant waveform (TREM_SIZE = 48)
-    float wave[48] = {
+    float wave[TREM_SIZE + 1] = {
         0.0f, 0.0f, 0.0f, 0.0f,
         0.0022222222f, 0.0022222222f, 0.0022222222f, 0.0022222222f,
         0.0088888889f, 0.0088888889f, 0.0088888889f, 0.0088888889f,
@@ -133,9 +139,10 @@ void TonewheelSynth::initializeTremulant() {
         0.0472222222f, 0.0472222222f, 0.0472222222f, 0.0472222222f,
         0.0222222222f, 0.0222222222f, 0.0222222222f, 0.0222222222f,
         0.0088888889f, 0.0088888889f, 0.0088888889f, 0.0088888889f,
-        0.0022222222f, 0.0022222222f, 0.0022222222f, 0.0022222222f
+        0.0022222222f, 0.0022222222f, 0.0022222222f, 0.0022222222f,
+        0.0f  // index 48: wrap-around endpoint read by interpolation (0.0, as in the original table)
     };
-    for (size_t i = 0; i < TREM_SIZE; ++i) {
+    for (size_t i = 0; i <= TREM_SIZE; ++i) {
         tremulantWave_[i] = wave[i];
     }
     tremulantPhase_ = 0.0;
@@ -338,19 +345,26 @@ void TonewheelSynth::setLeslieStereoWidth(float width) {
 
 void TonewheelSynth::setReverbRoom(double room) {
     reverbParams_.room.store(std::max(0.0, std::min(1.0, room)));
-    // Note: reverb room is constructor-only, would need reverb update method
+    if (reverb_) reverb_->set_parameters(reverbParams_.room.load(), reverbParams_.damping.load(),
+                                         reverbParams_.dry.load(), reverbParams_.wet.load());
 }
 
 void TonewheelSynth::setReverbDamping(double damping) {
     reverbParams_.damping.store(std::max(0.0, std::min(1.0, damping)));
+    if (reverb_) reverb_->set_parameters(reverbParams_.room.load(), reverbParams_.damping.load(),
+                                         reverbParams_.dry.load(), reverbParams_.wet.load());
 }
 
 void TonewheelSynth::setReverbDry(double dry) {
     reverbParams_.dry.store(std::max(0.0, std::min(1.0, dry)));
+    if (reverb_) reverb_->set_parameters(reverbParams_.room.load(), reverbParams_.damping.load(),
+                                         reverbParams_.dry.load(), reverbParams_.wet.load());
 }
 
 void TonewheelSynth::setReverbWet(double wet) {
     reverbParams_.wet.store(std::max(0.0, std::min(1.0, wet)));
+    if (reverb_) reverb_->set_parameters(reverbParams_.room.load(), reverbParams_.damping.load(),
+                                         reverbParams_.dry.load(), reverbParams_.wet.load());
 }
 
 void TonewheelSynth::setSampleRate(double sampleRate) {
@@ -387,6 +401,16 @@ void TonewheelSynth::reset() {
 
 void TonewheelSynth::processMidi(const std::vector<MidiMessage>& messages) {
     for (const auto& msg : messages) {
+        // Control changes ported from the original midicbk(): CC70 sets a
+        // drawbar (encoded bar*10 + digit), CC64 toggles Leslie slow/fast.
+        if (msg.data.size() >= 3 && (msg.data[0] & 0xF0) == 0xB0) {
+            if (msg.data[1] == 0x46 && msg.data[2] < 89) {  // CC70 drawbar
+                setDrawbar(msg.data[2] / 10, (msg.data[2] % 10) / 10.0f);
+            } else if (msg.data[1] == 64 && msg.data[2] > 63) {  // CC64 sustain pedal
+                setLeslieSpeedMode(!leslieParams_.fastMode.load());
+            }
+            continue;
+        }
         if (msg.isNoteOn()) {
             NoteEvent evt{NoteEvent::NoteOn, msg.getNote() - 36, msg.getVelocity() / 127.0f};
             processNoteEvent(evt);
@@ -472,6 +496,12 @@ void TonewheelSynth::updateParameterSmoothing() {
     
     float xtalkTarget = params_.crosstalk.load();
     params_.crosstalkSmoothed += (xtalkTarget - params_.crosstalkSmoothed) * smoothing;
+
+    // Gain staging must follow the smoothed parameters, not the constructor
+    // defaults captured in allocateEffects() (previously setVolume() etc.
+    // after construction had no effect on the output level).
+    volumeCoeff_ = 1.0f + params_.chorusLevelSmoothed + params_.tremulantLevelSmoothed + params_.crosstalkSmoothed;
+    normalizedVolume_ = params_.volumeSmoothed / (9.0f * volumeCoeff_);
 }
 
 void TonewheelSynth::setTargetLevels() {
@@ -487,9 +517,15 @@ void TonewheelSynth::setTargetLevels() {
             for (int bar = 0; bar < NUM_DRAWBARS; ++bar) {
                 short wheelIndex = wireMatrix_[note * NUM_DRAWBARS + bar] - 1;  // 0-based
                 short xtalkWheel = crosstalkMap_[wheelIndex];
-                
+
                 wheelTargetLevel_[wheelIndex] += params_.drawbarsSmoothed[bar];
-                wheelTargetLevel_[xtalkWheel] += params_.crosstalkSmoothed * params_.drawbarsSmoothed[bar];
+                // Crosstalk bleed: the original's crosstalk() mapping was
+                // never called (xtalk only fed gain normalization), so this
+                // is a new feature -- keep it subtle. At full strength it
+                // put ~6%-amplitude inharmonic partials near 4.7 kHz (for
+                // middle C), aliasing harshly through the sine table; the
+                // 0.1 factor brings the default bleed to ~0.5%.
+                wheelTargetLevel_[xtalkWheel] += 0.1f * params_.crosstalkSmoothed * params_.drawbarsSmoothed[bar];
             }
         }
     }
@@ -505,15 +541,19 @@ void TonewheelSynth::setTargetLevels() {
 
 void TonewheelSynth::setLevelSteps() {
     int trans = static_cast<int>(std::ceil(params_.transientMs.load() * sampleRate_ / (maxBlockSize_ * 1000.0f)));
-    
+    if (trans < 1) trans = 1;
+
+    // Recompute the step from the current target every block (as the
+    // original set_level_steps() did). Gating this on the transient
+    // counter froze wheel levels after the attack window, so drawbar
+    // changes on a held note never reached the output. Recomputing
+    // moves levels 1/trans of the remaining distance per block:
+    // a transient_ms attack/release that also tracks drawbar changes.
+    double denom = static_cast<double>(maxBlockSize_) * trans;
     for (int i = 0; i < NUM_TONEWHEELS; ++i) {
-        if (wheelTransientCounter_[i] == trans) {
-            wheelLevelStep_[i] = (wheelTargetLevel_[i] - wheelLevel_[i]) / (static_cast<double>(maxBlockSize_) * trans);
+        wheelLevelStep_[i] = (wheelTargetLevel_[i] - wheelLevel_[i]) / denom;
+        if (wheelTransientCounter_[i] > 0) {
             wheelTransientCounter_[i]--;
-        } else if (wheelTransientCounter_[i] > 0) {
-            wheelTransientCounter_[i]--;
-        } else {
-            wheelLevelStep_[i] = 0.0;
         }
     }
     
@@ -537,7 +577,8 @@ float TonewheelSynth::getTremulantValue(double phase) const {
 }
 
 void TonewheelSynth::applyCompression(float estimatedRms) {
-    float db = 20.0f * std::log10(estimatedRms + 1e-100f);
+    // 1e-100f underflows to 0.0f (log10(0) = -inf) when no notes sound.
+    float db = 20.0f * std::log10(std::max(estimatedRms, 1e-12f));
     
     if (db < comp_.threshold) {
         comp_.step = (1.0f - comp_.level) / (comp_.transientSamples * static_cast<int>(maxBlockSize_));
@@ -607,8 +648,9 @@ void TonewheelSynth::processEffects(float* output, size_t frames) {
     dblReverbOut.resize(frames * 2);
     
     if (leslieParams_.enabled.load()) {
-        // Convert float to double for Leslie
-        std::vector<double> dblInput(frames);
+        // Convert float to double for Leslie (reused scratch, no per-block allocation)
+        static thread_local std::vector<double> dblInput;
+        dblInput.resize(frames);
         for (size_t i = 0; i < frames; ++i) {
             dblInput[i] = static_cast<double>(tempBuffer_[i]);
         }
@@ -640,6 +682,23 @@ void TonewheelSynth::processEffects(float* output, size_t frames) {
 }
 
 void TonewheelSynth::process(float* output, size_t frames) {
+#if defined(__SSE__)
+    // Flush denormals (as the original audio callback did): decaying
+    // reverb/Leslie tails otherwise turn into subnormal arithmetic and
+    // can spike block times into xruns on the audio thread.
+    _mm_setcsr(_mm_getcsr() | 0x8040); // FTZ | DAZ
+#endif
+
+    // RtAudio may hand back a larger block than requested at openStream()
+    // time (the standalone creates the synth before opening the stream).
+    // Grow the scratch buffers rather than writing past them.
+    if (frames > maxBlockSize_) {
+        maxBlockSize_ = frames;
+        tempBuffer_.resize(frames);
+        leslieBufferL_.resize(frames);
+        leslieBufferR_.resize(frames);
+    }
+
     // Update parameter smoothing
     updateParameterSmoothing();
     

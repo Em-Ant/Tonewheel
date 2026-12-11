@@ -112,6 +112,24 @@ reverb::reverb(double room, double damping,
   all_pass_filters_right.push_back(all_pass_filter(all_pass_gain, 343));
 };
 
+void reverb::set_parameters(double new_room, double new_damping, double new_dry, double new_wet)
+{
+  room = new_room;
+  damping = new_damping;
+  dry = new_dry;
+  wet = new_wet;
+  for (comb_filter &comb : comb_filters_left)
+  {
+    comb.set_gain(room);
+    comb.set_damping(damping);
+  }
+  for (comb_filter &comb : comb_filters_right)
+  {
+    comb.set_gain(room);
+    comb.set_damping(damping);
+  }
+}
+
 void reverb::process(const double *input, double *output, size_t n_samples)
 {
   // Planar stereo: [0..n_samples) = left, [n_samples..2*n_samples) = right.

@@ -20,6 +20,9 @@ class comb_filter final : public filter
 
 public:
   comb_filter(double gain, double damping, size_t buffer_size);
+
+  void set_gain(double new_gain) { gain = new_gain; }
+  void set_damping(double new_damping) { damping = new_damping; }
   virtual void process(double const *input,
                        double *output,
                        size_t n_samples) override;
@@ -63,6 +66,9 @@ class reverb
 
 public:
   reverb(double room, double damping, double dry, double wet, size_t buffer_size);
+
+  // Update the coefficients baked in at construction (room = comb gain).
+  void set_parameters(double room, double damping, double dry, double wet);
 
   // Planar stereo: input/output hold n_samples of L followed by n_samples of R.
   // The block size is explicit (it need not match the size passed to the ctor).
