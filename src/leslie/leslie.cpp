@@ -97,10 +97,8 @@ double leslie_simulator::apply_tone_filter(double input, double angle)
     double cutoff_hz = min_horn_cutoff + brightness * (max_horn_cutoff - min_horn_cutoff);
     cutoff_hz = std::max(200.0, std::min(cutoff_hz, sample_rate * 0.45));
 
-    double fc = cutoff_hz / sample_rate;
-    double alpha = 1.0 / (1.0 + 1.0 / (2.0 * M_PI * fc));
-
-    horn_tone_state = alpha * horn_tone_state + (1.0 - alpha) * input;
+    double p = std::exp(-2.0 * M_PI * cutoff_hz / sample_rate);  // bigger cutoff => smaller p => more open
+    horn_tone_state = (1.0 - p) * input + p * horn_tone_state;
     return horn_tone_state;
 }
 
