@@ -44,6 +44,42 @@ public:
     }
 };
 
+// Second-order (biquad) lowpass, RBJ cookbook. The one-pole above cannot place a
+// -3 dB corner near 12 kHz at 44.1/48 kHz (its response saturates around 5-6 kHz),
+// so the angle-dependent horn tone filter uses this instead.
+class biquad_filter
+{
+private:
+    double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+    double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+
+public:
+    void set_lowpass(double fc, double fs)
+    {
+        constexpr double q = 0.7071067811865476; // 1/sqrt(2), Butterworth
+        double w0 = 2.0 * M_PI * fc / fs;
+        double cw = std::cos(w0);
+        double sw = std::sin(w0);
+        double alpha = sw / (2.0 * q);
+        double a0 = 1.0 + alpha;
+
+        b0 = ((1.0 - cw) / 2.0) / a0;
+        b1 = (1.0 - cw) / a0;
+        b2 = b0;
+        a1 = (-2.0 * cw) / a0;
+        a2 = (1.0 - alpha) / a0;
+        // State is left intact: the cutoff is swept continuously.
+    }
+
+    double process(double x)
+    {
+        double y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = x;
+        y2 = y1; y1 = y;
+        return y;
+    }
+};
+
 class leslie_simulator
 {
 private:
@@ -78,9 +114,9 @@ private:
     double horn_crossover_freq;
     double drum_crossover_freq;
 
-    // Per-channel tone-filter states (each mic has its own propagation filter)
-    double horn_tone_state_l = 0.0;
-    double horn_tone_state_r = 0.0;
+    // Per-channel horn tone filters (each mic has its own propagation filter)
+    biquad_filter horn_tone_l;
+    biquad_filter horn_tone_r;
 
     // Tone filter parameters (you can make these configurable later)
     double min_horn_cutoff = 3000.0;  // Hz when horn faces cabinet
@@ -103,7 +139,7 @@ private:
     // Physics update
     double calculate_distance(
         double angle, double radius, double mic_dist, double mic_ang) const;
-    double apply_tone_filter(double input, double angle, double mic_ang, double &state);
+    double apply_tone_filter(double input, double angle, double mic_ang, biquad_filter &filter);
 
     void init_reflections();
     void resize_delay_buffers();
