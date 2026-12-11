@@ -61,13 +61,28 @@ T circular_buffer<T>::read_at(size_t delay) const
 template <typename T>
 T circular_buffer<T>::read_at(double delay) const
 {
-  size_t delay_int = static_cast<size_t>(delay);
-  double frac = delay - static_cast<double>(delay_int);
+  size_t d = static_cast<size_t>(delay);
+  double frac = delay - static_cast<double>(d);
 
-  T l_val = read_at(delay_int);
-  T h_val = read_at(delay_int + 1);
+  // 4-point, 3rd-order Lagrange interpolation. The window spans [d - 1, d + 2],
+  // so clamp d to keep every tap in range. Delays used here are tens of samples,
+  // so this is defensive only.
+  if (d < 1)
+    d = 1;
+  if (d > buffer_size - 3)
+    d = buffer_size - 3;
 
-  return l_val + static_cast<T>(frac) * (h_val - l_val);
+  T s0 = read_at(d - 1); // newer
+  T s1 = read_at(d);     // interval start
+  T s2 = read_at(d + 1); // interval end
+  T s3 = read_at(d + 2); // older
+
+  // p(x) = s1 + c1·x + c2·x² + c3·x³, with p(0) = s1 and p(1) = s2.
+  double c1 = -s0 / 3.0 - s1 / 2.0 + s2 - s3 / 6.0;
+  double c2 = 0.5 * s0 - s1 + 0.5 * s2;
+  double c3 = -s0 / 6.0 + s1 / 2.0 - s2 / 2.0 + s3 / 6.0;
+
+  return static_cast<T>(s1 + frac * (c1 + frac * (c2 + frac * c3)));
 }
 
 template <typename T>
