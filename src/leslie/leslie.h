@@ -16,33 +16,31 @@ class circular_buffer;
 class one_pole_filter
 {
 private:
-    double a0, b1;
-    double z1;
+    double b0 = 1.0, bz = 0.0, a1 = 0.0; // y = b0·x + bz·x1 + a1·y1
+    double x1 = 0.0, y1 = 0.0;
 
 public:
-    one_pole_filter() : a0(1.0), b1(0.0), z1(0.0) {}
+    one_pole_filter() : b0(1.0), bz(0.0), a1(0.0), x1(0.0), y1(0.0) {}
 
-    void set_lowpass(double freq, double sample_rate)
+    void set_lowpass(double fc, double fs)
     {
-        double omega = 2.0 * M_PI * freq / sample_rate;
-        b1 = exp(-omega);
-        a0 = 1.0 - b1;
-        z1 = 0.0;
+        double g = std::exp(-2.0 * M_PI * fc / fs);
+        b0 = 1.0 - g; bz = 0.0; a1 = g;
+        x1 = y1 = 0.0;
     }
 
-    void set_highpass(double freq, double sample_rate)
+    void set_highpass(double fc, double fs)
     {
-        double omega = 2.0 * M_PI * freq / sample_rate;
-        b1 = exp(-omega);
-        a0 = (1.0 + b1) / 2.0;
-        z1 = 0.0;
+        double g = std::exp(-2.0 * M_PI * fc / fs);
+        b0 = (1.0 + g) / 2.0; bz = -b0; a1 = g;
+        x1 = y1 = 0.0;
     }
 
-    double process(double input)
+    double process(double x)
     {
-        double output = a0 * input + b1 * z1;
-        z1 = output;
-        return output;
+        double y = b0 * x + bz * x1 + a1 * y1;
+        x1 = x; y1 = y;
+        return y;
     }
 };
 
