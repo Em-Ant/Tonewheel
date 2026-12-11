@@ -325,7 +325,7 @@ void TonewheelSynth::setLeslieSpeedMode(bool fast) {
     // Update leslie target speed
     float rpm = fast ? leslieParams_.fastRpm.load() : leslieParams_.slowRpm.load();
     if (leslie_) {
-        leslie_->set_fixed_speeds(rpm, rpm * 0.8f); // Horn faster than drum
+        leslie_->set_fixed_speeds(rpm, rpm * 0.85f); // Drum ≈ 0.85× horn (both modes)
     }
 }
 

@@ -305,11 +305,11 @@ int hammond_initialize()
     current_leslie_speed = leslie_initial_speed;
     if (current_leslie_speed == 1)
     {
-        _leslie->set_fixed_speeds(140, 90); // slow
+        _leslie->set_fixed_speeds(45, 40); // slow (chorale)
     }
     else // current_leslie_speed == 2
     {
-        _leslie->set_fixed_speeds(480, 320); // fast
+        _leslie->set_fixed_speeds(400, 340); // fast (tremolo)
     }
 
     normal_envelope = new adsr(8.0, 1.0, 1.0, 8.0, buf_size * 1000.0 / sample_rate, NO_PERCUSSION);
@@ -500,12 +500,12 @@ inline void midicbk(double deltatime, std::vector<unsigned char> *message, void 
             if (current_leslie_speed == 1)
             {
                 current_leslie_speed = 2;
-                _leslie->set_fixed_speeds(480, 320); // fast
+                _leslie->set_fixed_speeds(400, 340); // fast (tremolo)
             }
             else
             {
                 current_leslie_speed = 1;
-                _leslie->set_fixed_speeds(140, 90); // slow
+                _leslie->set_fixed_speeds(45, 40); // slow (chorale)
             }
         }
         MUTEX_UNLOCK(mutex);
