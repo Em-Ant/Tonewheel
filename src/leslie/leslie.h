@@ -87,7 +87,7 @@ private:
     double max_horn_cutoff = 12000.0; // Hz when horn faces mic
 
     // Physics update
-    double calculate_delay_samples(
+    double calculate_distance(
         double angle, double radius, double mic_dist, double mic_ang) const;
     double apply_tone_filter(double input, double angle, double mic_ang, double &state);
 

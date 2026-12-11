@@ -80,14 +80,12 @@ void leslie_simulator::stop()
     target_drum_speed = 0.0;
 }
 
-double leslie_simulator::calculate_delay_samples(
+double leslie_simulator::calculate_distance(
     double angle, double radius, double mic_dist, double mic_ang) const
 {
     double dx = radius * std::cos(angle) - mic_dist * std::cos(mic_ang);
     double dy = radius * std::sin(angle) - mic_dist * std::sin(mic_ang);
-    double distance = std::sqrt(dx * dx + dy * dy);
-
-    return (distance / SPEED_OF_SOUND) * sample_rate;
+    return std::sqrt(dx * dx + dy * dy);
 }
 
 double leslie_simulator::apply_tone_filter(double input, double angle, double mic_ang, double &state)
@@ -156,11 +154,16 @@ void leslie_simulator::process(const double *input, double *output_left, double 
         horn_delay->write(horn_input);
         drum_delay->write(drum_input);
 
-        // Calculate delays separately for left and right microphones
-        double horn_delay_left = calculate_delay_samples(current_horn_angle, horn_radius, mic_distance, mic_angle_left);
-        double horn_delay_right = calculate_delay_samples(current_horn_angle, horn_radius, mic_distance, mic_angle_right);
-        double drum_delay_left = calculate_delay_samples(current_drum_angle, drum_radius, mic_distance, mic_angle_left);
-        double drum_delay_right = calculate_delay_samples(current_drum_angle, drum_radius, mic_distance, mic_angle_right);
+        // Calculate source-to-mic distances separately for each microphone
+        double horn_dist_left = calculate_distance(current_horn_angle, horn_radius, mic_distance, mic_angle_left);
+        double horn_dist_right = calculate_distance(current_horn_angle, horn_radius, mic_distance, mic_angle_right);
+        double drum_dist_left = calculate_distance(current_drum_angle, drum_radius, mic_distance, mic_angle_left);
+        double drum_dist_right = calculate_distance(current_drum_angle, drum_radius, mic_distance, mic_angle_right);
+
+        double horn_delay_left = horn_dist_left / SPEED_OF_SOUND * sample_rate;
+        double horn_delay_right = horn_dist_right / SPEED_OF_SOUND * sample_rate;
+        double drum_delay_left = drum_dist_left / SPEED_OF_SOUND * sample_rate;
+        double drum_delay_right = drum_dist_right / SPEED_OF_SOUND * sample_rate;
 
         // Read delayed signals with interpolation for each channel
         double horn_out_left = horn_delay->read_at(horn_delay_left);
@@ -172,13 +175,17 @@ void leslie_simulator::process(const double *input, double *output_left, double 
         horn_out_left = apply_tone_filter(horn_out_left, current_horn_angle, mic_angle_left, horn_tone_state_l);
         horn_out_right = apply_tone_filter(horn_out_right, current_horn_angle, mic_angle_right, horn_tone_state_r);
 
-        // Calculate amplitude modulation separately for each mic position
-        // Horn: directional source with stronger modulation (0.4 to 1.0 range)
-        double horn_amp_left = 0.7 + 0.3 * std::cos(current_horn_angle - mic_angle_left);
-        double horn_amp_right = 0.7 + 0.3 * std::cos(current_horn_angle - mic_angle_right);
-        // Drum: larger, more diffuse source with minimal directional modulation (0.95 to 1.0 range)
-        double drum_amp_left = 0.975 + 0.025 * std::cos(current_drum_angle - mic_angle_left);
-        double drum_amp_right = 0.975 + 0.025 * std::cos(current_drum_angle - mic_angle_right);
+        // Amplitude modulation from spherical spreading (pressure ∝ 1/d), derived
+        // from the same source-to-mic distance that sets the delay. The horn is
+        // near-omnidirectional thanks to its diffuser, so it only gets a mild
+        // directivity term on top; the drum is treated as omnidirectional and so
+        // varies purely with 1/d.
+        double horn_amp_left = (mic_distance / horn_dist_left) *
+                               (0.85 + 0.15 * std::cos(current_horn_angle - mic_angle_left));
+        double horn_amp_right = (mic_distance / horn_dist_right) *
+                                (0.85 + 0.15 * std::cos(current_horn_angle - mic_angle_right));
+        double drum_amp_left = mic_distance / drum_dist_left;
+        double drum_amp_right = mic_distance / drum_dist_right;
 
         horn_out_left *= horn_amp_left;
         horn_out_right *= horn_amp_right;
