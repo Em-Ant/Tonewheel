@@ -3,7 +3,7 @@
 ### A Tonewheel Organ Emulation
 
 It's an almost accurate emulation of a Hammond Tonewheel organ, featuring 96+36 free-running wave-table sine oscillator, with original non equal-tempered frequencies. 
-It'also has a tremolo unit, a tonewheel chorus, the classic percussion envelope, and an algorithmic [Schroeder Reverb](https://ccrma.stanford.edu/~jos/pasp/). I plan to add a saturation/distortion, and maybe a Leslie emulator. 
+It also has a tremolo unit, a tonewheel chorus, the classic percussion envelope, a Leslie simulator, an algorithmic [Schroeder Reverb](https://ccrma.stanford.edu/~jos/pasp/), and an optional oversampled tube-style saturation/distortion with IIR speaker simulation (see `--help`: `--drive`, `--speaker`).
 For now it's a standalone console project, without realtime parameters change during play.  
 I've tested it under Win7 and Ubuntu 14.04/16.04. It's a little CPU hungry, I'plan to substitute the wheel chorus (emulating the Hammond BC or D Models) with a variable delay Tremolo, like the B3.
 

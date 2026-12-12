@@ -21,6 +21,8 @@ add_executable(tonewheel
     src/synth/key_click.cpp
     src/leslie/leslie.cpp
     src/reverb/reverb.cpp
+    src/effects/distortion.cpp
+    src/effects/speaker.cpp
 )
 
 target_link_libraries(tonewheel rtaudio rtmidi pthread asound)

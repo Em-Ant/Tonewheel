@@ -196,7 +196,7 @@ Validated synth matching original behavior.
 ## Future Enhancements (Post-Refactor)
 - [ ] Plugin wrappers (VST3, AU, LV2)
 - [ ] Preset system
-- [ ] Additional effects (overdrive, cabinet simulation)
+- [x] Additional effects: oversampled overdrive/distortion + IIR speaker simulation (`src/effects/`)
 - [ ] MIDI learn for parameters
 - [ ] GUI for drawbars and controls
 

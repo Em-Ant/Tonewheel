@@ -1,8 +1,8 @@
 # Distortion + Oversampling — Plan & Handoff
 
 **Date:** 2026-12-11
-**Scope:** New effect chain for the Tonewheel organ: an oversampling/decimation DSP module (done) and the saturation/distortion that will use it (next).
-**Status:** *Oversampler implemented and verified. Distortion not started.* There is a known pre-existing audio-thread allocation in `processEffects()` (see §7) that the distortion work should not make worse.
+**Scope:** New effect chain for the Tonewheel organ: an oversampling/decimation DSP module, the saturation/distortion that uses it, and a simple IIR speaker simulation after it — all done.
+**Status:** *Oversampler, distortion and speaker simulation implemented and verified.* Distortion decisions taken during implementation: memoryless asymmetric-`tanh` curve (negative saturation 0.85, no transient-response emulation), drive-linked pre-shaper smoothing lowpass (18 kHz open up to 0.25 drive, tightening to 2.5 kHz at full drive — fixes metallic highs on bright registrations at high gain), post-shaper one-pole tone lowpass (1.2–18 kHz), DC blocker after the shaper, all four oversampling ratios preallocated and switchable at runtime (§3.3 option 2), `--drive` enables distortion, bypass is bit-exact. The speaker stage (`speaker_simulator`, `--speaker`, off by default) is a fixed 5-biquad IIR response, post-distortion/pre-Leslie; it was briefly called "cabinet" and renamed — it is not a guitar-cab IR, and the Leslie is the cabinet in this chain. There is a known pre-existing audio-thread allocation in `processEffects()` (see §7) that this work did not make worse.
 
 This document is self-contained: everything needed to continue the work without the original conversation is here, including the exact API, the verification method and its numbers, and per-task acceptance checks.
 
@@ -13,13 +13,13 @@ This document is self-contained: everything needed to continue the work without 
 The README and `REFACTOR_STATUS.md` have long listed "saturation/distortion" and "overdrive" as planned. The plan is:
 
 1. A reusable **oversampling → decimation** module with proper anti-imaging (smoothing) and anti-aliasing filters, ratios 2x/4x/8x. ✅ **Done.**
-2. A **distortion** effect built on top of it, with drive / tone / output, parameter smoothing, DC blocking, and selectable oversampling ratio. ⬜ **Next.**
+2. A **distortion** effect built on top of it, with drive / tone / output, parameter smoothing, DC blocking, and selectable oversampling ratio. ✅ **Done.**
+3. A simple **IIR speaker simulation** (no long FIR impulse response), fixed voicing. ✅ **Done.**
 
 Signal placement target: mono organ signal **after synthesis, before the Leslie** (authentic: the amp overdrive feeds the rotating speaker), bypassable.
 
 ```
-generateSample() ─ mono ─► [ Distortion (oversampled) ] ─► [ Leslie ] ─► [ Reverb ] ─► stereo
-                                       ▲ optional                        (existing)
+generateSample() ─ mono ─► [ Distortion (oversampled) ] ─► [ Speaker (IIR, optional) ] ─► [ Leslie ] ─► [ Reverb ] ─► stereo
 ```
 
 ---
@@ -105,7 +105,7 @@ Anti-aliasing of a hard-clipped sine (f0 = 3.35 kHz, drive ×10, amp 0.7; spurio
 
 ---
 
-## 3. Remaining work: distortion module
+## 3. Distortion module (implemented as `src/effects/distortion.h/.cpp`)
 
 Proposed files: `src/effects/distortion.h` + `src/effects/distortion.cpp` (non-template, matching the `reverb`/`leslie` layout; add the `.cpp` to `CMakeLists.txt` `SOURCES`). Work in `float` to match the synth; the oversampler is instantiated as `oversampler<float>`.
 
@@ -138,9 +138,7 @@ Parameter setters are called from the MIDI/UI side; store as `std::atomic<float>
 ### 3.2 DSP block (per oversampled sample)
 
 1. **Pre-gain** = `driveGain(drive)`, e.g. `1 + drive * 24` (+0…+28 dB), smoothed.
-2. **Nonlinearity** — start with `tanh` (symmetric, smooth); keep the waveshaper behind a small enum so soft-clip / asymmetric-tube / diode variants can be added:
-   - `soft = tanh(pre * x)`
-   - optional asymmetry term for even harmonics (tube character).
+2. **Nonlinearity** — asymmetric `tanh` (positive saturation 1.0, negative 0.85; C1 at zero, even harmonics for tube character, no transient-response emulation). As implemented, a drive-linked pre-smoothing lowpass precedes the pre-gain (see Status): bright partials are rolled off before they can hammer the curve at high gain.
 3. **DC blocker** after the nonlinearity (asymmetry introduces DC): `y = x - x1 + R*y1`, `R ≈ 0.9995` at 44.1 kHz (scale with sample rate). One state per channel if stereo later.
 4. **Tone** — one-pole lowpass (reuse the `one_pole_filter` pattern from `leslie.h`, correctly implemented) with cutoff swept ~1.5 kHz (dark) … 18 kHz (open); keep state across blocks.
 5. **Output level** = `outputGain * (1 / (1 + drive * k))` makeup, smoothed.
@@ -241,12 +239,12 @@ Reuse and extend the oversampler harness.
 
 - [x] Oversampler module `src/effects/oversampler.h` (2x/4x/8x, anti-imaging + anti-aliasing half-band, polyphase, RT-safe).
 - [x] Verify vs reference, DC/passband gain, aliasing reduction, stereo/in-place.
-- [ ] `src/effects/distortion.h` / `.cpp`: waveshaper + drive/tone/output + DC block, smoothed.
-- [ ] Selectable oversampling ratio (fixed or switching).
-- [ ] Synth params, setters, `allocateEffects()`, `process()` insertion, destructor/reset.
-- [ ] CLI options + `configureSynth()` + `printUsage()`.
-- [ ] `CMakeLists.txt` source entry; clean `-Wall -Wextra` build.
-- [ ] Verification: alias, bypass bit-exact, DC, zipper, gain staging, CPU.
+- [x] `src/effects/distortion.h` / `.cpp`: waveshaper + drive/tone/output + DC block, smoothed.
+- [x] Selectable oversampling ratio (preallocated 1x/2x/4x/8x instances, runtime switch).
+- [x] Synth params, setters, `allocateEffects()`, `process()` insertion, destructor/reset.
+- [x] CLI options + `configureSynth()` + `printUsage()`.
+- [x] `CMakeLists.txt` source entry; clean `-Wall` build (pre-existing `-Wreorder`/unused warnings in `tonewheel_synth.cpp` untouched).
+- [x] Verification: alias, bypass bit-exact, DC, zipper, gain staging, CPU (≈11 % core at 4x, ≈24 % at 8x, mono 48 kHz).
 - [ ] (Optional) make `processEffects()` scratch buffers RT-safe (§7).
 
 ---
@@ -256,7 +254,8 @@ Reuse and extend the oversampler harness.
 | Path | Role |
 |---|---|
 | `src/effects/oversampler.h` | **Done.** Polyphase FIR half-band 1x/2x/4x/8x up/down. |
-| `src/effects/distortion.h/.cpp` | **To add.** Saturation using the oversampler. |
+| `src/effects/distortion.h/.cpp` | **Done.** Asymmetric-`tanh` saturation using the oversampler, tone LP, DC block, runtime ratio switch. |
+| `src/effects/speaker.h/.cpp` | **Done.** Fixed IIR (5-biquad) speaker response, post-distortion/pre-Leslie, `--speaker` opt-in. (Renamed from "cabinet": not a guitar-cab IR, and the Leslie is the cabinet in this chain.) |
 | `src/synth/tonewheel_synth.h/.cpp` | Effect ownership, params, insertion point (`process()` L642, `processEffects()` L597). |
 | `src/leslie/leslie.h` | `one_pole_filter` / `biquad_filter` patterns to reuse for tone. |
 | `src/reverb/reverb.h/.cpp` | Layout/style reference for a header+cpp effect. |

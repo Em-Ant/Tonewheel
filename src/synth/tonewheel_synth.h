@@ -19,6 +19,8 @@
 // Forward declarations for effects
 class leslie_simulator;
 class reverb;
+class distortion;
+class speaker_simulator;
 
 namespace tonewheel {
 
@@ -91,6 +93,17 @@ public:
     void setReverbDamping(double damping);           // 0.0 - 1.0
     void setReverbDry(double dry);                   // 0.0 - 1.0
     void setReverbWet(double wet);                   // 0.0 - 1.0
+
+    // Distortion controls (mono, pre-Leslie; bypassed by default)
+    void setDistortionEnabled(bool enabled);
+    void setDistortionDrive(float drive);            // 0.0 - 1.0
+    void setDistortionTone(float tone);              // 0.0 - 1.0 (dark..open)
+    void setDistortionOutput(float output);          // 0.0 - 1.0
+    void setOversampling(int factor);                // 1, 2, 4 or 8 (default 4)
+
+    // Speaker simulation controls (fixed IIR speaker response,
+    // pre-Leslie; bypassed by default)
+    void setSpeakerEnabled(bool enabled);
 
     // Global controls
     void setSampleRate(double sampleRate);
@@ -288,6 +301,8 @@ private:
     //========================================================================
     leslie_simulator* leslie_;
     reverb* reverb_;
+    distortion* distortion_;  // oversampled saturation, mono pre-Leslie
+    speaker_simulator* speaker_;  // IIR speaker response, pre-Leslie
     KeyClick keyClick_;  // key-start/release contact click, before Leslie
 
     //========================================================================

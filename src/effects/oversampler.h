@@ -38,6 +38,11 @@
  *   os.downsample(output, frames);
  *
  * `input` and `output` may be the same buffer (in place).
+ *
+ * Not thread-safe: one instance belongs to one audio thread. upsample() /
+ * downsample() throw std::invalid_argument when called with more frames than
+ * max_frames, so real-time callers that cannot bound the block size must
+ * chunk their calls to at most max_frames (see effects/distortion.cpp).
  */
 template <typename T>
 class oversampler
@@ -45,7 +50,7 @@ class oversampler
 public:
     /**
      * @param factor       oversampling ratio: 1, 2, 4 or 8
-     * @param num_channels number of interleaved-by-channel (planar) channels
+     * @param num_channels number of channels (planar layout: ch * frames + i)
      * @param max_frames   maximum frames per channel passed to upsample()
      */
     oversampler(int factor, int num_channels, size_t max_frames)
@@ -189,8 +194,12 @@ public:
     }
 
 private:
-    // Half-band prototype length (odd) and non-zero taps per polyphase branch.
-    // taps_ = 63 -> 32-tap branches, ~90 dB stopband with the Kaiser beta below.
+    // Half-band prototype length (odd); each polyphase branch holds
+    // (taps_ + 1) / 2 taps. taps_ = 63 -> 32-tap branches, ~90 dB stopband
+    // with the Kaiser beta below. The odd branch is a single non-zero centre
+    // tap (every other tap at an even offset from the centre is exactly
+    // zero for a half-band sinc), so half its multiplications are by zero;
+    // that is kept for symmetry with the even branch.
     static constexpr int taps_ = 63;
 
     int factor_;

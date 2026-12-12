@@ -6,6 +6,8 @@
 #include "tonewheel_synth.h"
 #include "../leslie/leslie.h"
 #include "../reverb/reverb.h"
+#include "../effects/distortion.h"
+#include "../effects/speaker.h"
 #include <cmath>
 #include <algorithm>
 #if defined(__SSE__)
@@ -24,6 +26,8 @@ TonewheelSynth::TonewheelSynth(double sampleRate, size_t maxBlockSize)
     , tremulantPhase_(0.0)
     , leslie_(nullptr)
     , reverb_(nullptr)
+    , distortion_(nullptr)
+    , speaker_(nullptr)
     , keyClick_(sampleRate) {
 
     // Initialize arrays
@@ -64,6 +68,8 @@ TonewheelSynth::TonewheelSynth(double sampleRate, size_t maxBlockSize)
 TonewheelSynth::~TonewheelSynth() {
     delete leslie_;
     delete reverb_;
+    delete distortion_;
+    delete speaker_;
 }
 
 void TonewheelSynth::initializeTables() {
@@ -288,6 +294,13 @@ void TonewheelSynth::allocateEffects() {
     
     // Initialize Leslie stereo width
     leslie_->set_stereo_width(leslieParams_.stereoWidth.load());
+
+    // Distortion: preallocated for every oversampling ratio (the ratio is
+    // selected at runtime inside the effect); bypassed until enabled.
+    distortion_ = new distortion(sampleRate_, maxBlockSize_, 4);
+
+    // Speaker simulation (fixed IIR speaker response); bypassed by default.
+    speaker_ = new speaker_simulator(sampleRate_);
 }
 
 //========================================================================
@@ -392,11 +405,37 @@ void TonewheelSynth::setReverbWet(double wet) {
                                          reverbParams_.dry.load(), reverbParams_.wet.load());
 }
 
+void TonewheelSynth::setDistortionEnabled(bool enabled) {
+    if (distortion_) distortion_->setEnabled(enabled);
+}
+
+void TonewheelSynth::setDistortionDrive(float drive) {
+    if (distortion_) distortion_->setDrive(drive);
+}
+
+void TonewheelSynth::setDistortionTone(float tone) {
+    if (distortion_) distortion_->setTone(tone);
+}
+
+void TonewheelSynth::setDistortionOutput(float output) {
+    if (distortion_) distortion_->setOutput(output);
+}
+
+void TonewheelSynth::setOversampling(int factor) {
+    if (distortion_) distortion_->setOversampling(factor);
+}
+
+void TonewheelSynth::setSpeakerEnabled(bool enabled) {
+    if (speaker_) speaker_->setEnabled(enabled);
+}
+
 void TonewheelSynth::setSampleRate(double sampleRate) {
     sampleRate_ = sampleRate;
     phaseIncrement_ = static_cast<double>(TABLE_SIZE) / sampleRate_;
     tremulantIncrement_ = static_cast<double>(TREM_SIZE) / sampleRate_;
     keyClick_.setSampleRate(sampleRate);
+    if (distortion_) distortion_->setSampleRate(sampleRate);
+    if (speaker_) speaker_->setSampleRate(sampleRate);
 
     // Update transient calculations
     int trans = static_cast<int>(std::ceil(params_.transientMs.load() * sampleRate_ / (maxBlockSize_ * 1000.0f)));
@@ -424,6 +463,12 @@ void TonewheelSynth::reset() {
     // Reset effects
     if (leslie_) {
         leslie_->stop();
+    }
+    if (distortion_) {
+        distortion_->reset();
+    }
+    if (speaker_) {
+        speaker_->reset();
     }
 }
 
@@ -884,7 +929,20 @@ void TonewheelSynth::process(float* output, size_t frames) {
     for (size_t i = 0; i < frames; ++i) {
         tempBuffer_[i] = generateSample();
     }
-    
+
+    // Tube saturation on the mono signal, before the Leslie (a driven
+    // amp feeding the rotating speaker). Bit-exact bypass when disabled;
+    // chunked internally, so frames > maxBlockSize_ grown above is safe.
+    if (distortion_) {
+        distortion_->process(tempBuffer_.data(), frames);
+    }
+
+    // Speaker response (IIR, no long FIR): amp -> speaker ->
+    // Leslie. Bit-exact bypass when disabled; negligible group delay.
+    if (speaker_) {
+        speaker_->process(tempBuffer_.data(), frames);
+    }
+
     // Process through effects chain (Leslie + Reverb)
     processEffects(output, frames);
 

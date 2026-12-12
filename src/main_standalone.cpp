@@ -6,6 +6,7 @@
  ************************************************************/
 
 #include <iostream>
+#include <algorithm>
 #include <cstdlib>
 #include <cmath>
 #include <vector>
@@ -52,6 +53,16 @@ struct Config {
     bool leslieEnabled = true;
     bool leslieFast = false;
     float leslieWidth = 0.7f;
+
+    // Distortion (bypassed by default; --drive enables it)
+    bool distortionEnabled = false;
+    float distDrive = 0.35f;
+    float distTone = 0.7f;
+    float distOutput = 0.8f;
+    int oversample = 4;
+
+    // Speaker simulation (IIR speaker response; off by default)
+    bool speakerEnabled = false;
 } g_config;
 
 void printUsage(const char* programName) {
@@ -74,6 +85,13 @@ void printUsage(const char* programName) {
               << " --no_leslie, -L                Disable Leslie simulator\n"
               << " -l, --leslie_speed <1|2>       Leslie initial speed (1=slow, 2=fast)\n"
               << " --leslie_width <0-1>           Leslie stereo width\n"
+              << " --drive <0-100>                Distortion drive, percent (enables distortion)\n"
+              << " --dist_tone <0-100>            Distortion tone, percent (0=dark, 100=open)\n"
+              << " --dist_output <0-100>          Distortion output level, percent\n"
+              << " --oversample <1|2|4|8>         Distortion oversampling ratio (default: 4)\n"
+              << " --no_distortion                Bypass distortion (the default)\n"
+              << " --speaker                      Enable speaker simulation (IIR speaker response)\n"
+              << " --no_speaker                   Bypass speaker simulation (the default)\n"
               << " -P, --percussion <0|2|3>       Percussion harmonic (0=off, 2=2nd, 3=3rd)\n"
               << " -F, --percussion_fast          Percussion fast decay\n"
               << " -S, --percussion_soft          Percussion soft volume\n"
@@ -101,6 +119,13 @@ int parseArguments(int argc, char** argv) {
         {"reverb_wet", 1, NULL, 'W'},
         {"no_leslie", 0, NULL, 1},
         {"leslie_width", 1, NULL, 2},
+        {"drive", 1, NULL, 3},
+        {"dist_tone", 1, NULL, 4},
+        {"dist_output", 1, NULL, 5},
+        {"oversample", 1, NULL, 6},
+        {"no_distortion", 0, NULL, 7},
+        {"speaker", 0, NULL, 8},
+        {"no_speaker", 0, NULL, 9},
         {"leslie_speed", 1, NULL, 'l'},
         {"leslie_disable", 0, NULL, 'L'},
         {"percussion", 1, NULL, 'P'},
@@ -163,6 +188,28 @@ int parseArguments(int argc, char** argv) {
                 break;
             case 2:  // --leslie_width
                 g_config.leslieWidth = atof(optarg);
+                break;
+            case 3:  // --drive (enables distortion)
+                g_config.distortionEnabled = true;
+                g_config.distDrive = std::max(0, std::min(100, atoi(optarg))) / 100.0f;
+                break;
+            case 4:  // --dist_tone
+                g_config.distTone = std::max(0, std::min(100, atoi(optarg))) / 100.0f;
+                break;
+            case 5:  // --dist_output
+                g_config.distOutput = std::max(0, std::min(100, atoi(optarg))) / 100.0f;
+                break;
+            case 6:  // --oversample
+                g_config.oversample = atoi(optarg);
+                break;
+            case 7:  // --no_distortion
+                g_config.distortionEnabled = false;
+                break;
+            case 8:  // --speaker
+                g_config.speakerEnabled = true;
+                break;
+            case 9:  // --no_speaker
+                g_config.speakerEnabled = false;
                 break;
             case 'l':  // --leslie_speed 1=slow, 2=fast (original CLI)
                 g_config.leslieFast = (atoi(optarg) == 2);
@@ -231,6 +278,16 @@ void configureSynth(TonewheelSynth& synth) {
     synth.setReverbDamping(g_config.reverbDamping);
     synth.setReverbDry(g_config.reverbDry);
     synth.setReverbWet(g_config.reverbWet);
+
+    // Distortion (oversampled tube saturation, pre-Leslie)
+    synth.setDistortionEnabled(g_config.distortionEnabled);
+    synth.setDistortionDrive(g_config.distDrive);
+    synth.setDistortionTone(g_config.distTone);
+    synth.setDistortionOutput(g_config.distOutput);
+    synth.setOversampling(g_config.oversample);
+
+    // Speaker simulation (IIR speaker response, pre-Leslie)
+    synth.setSpeakerEnabled(g_config.speakerEnabled);
 }
 
 int audioCallback(void* outputBuffer, void* inputBuffer,

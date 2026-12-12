@@ -221,8 +221,9 @@ with synthetic MIDI, and comparing spectra against the monolith:
       `adsr`; decide whether attack/release differences justify porting it.
 - [ ] **Plugin wrappers** (VST3/AU/LV2/CLAP) — not started; the engine API
       (`process(float*, frames)` planar, atomic setters, `processMidi`)
-      is shaped for it. Also future: GUI, presets, distortion
-      (see untracked `DISTORTION_PLAN.md` / `src/effects/`).
+      is shaped for it. Also future: GUI, presets. (Distortion and
+      speaker simulation have landed in `src/effects/`; see
+      `src/effects/DISTORTION_PLAN.md`.)
 - [ ] **Cleanup / hardening**
   - Signal handler still does iostream/`delete`/`exit()` from signal
     context (works in practice; not async-signal-safe).
