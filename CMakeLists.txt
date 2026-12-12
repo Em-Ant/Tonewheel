@@ -18,6 +18,7 @@ link_directories(${CMAKE_SOURCE_DIR}/lib)
 add_executable(tonewheel
     src/main_standalone.cpp
     src/synth/tonewheel_synth.cpp
+    src/synth/key_click.cpp
     src/leslie/leslie.cpp
     src/reverb/reverb.cpp
 )

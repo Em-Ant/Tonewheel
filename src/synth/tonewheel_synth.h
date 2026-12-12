@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "key_click.h"
+
 // Forward declarations for effects
 class leslie_simulator;
 class reverb;
@@ -71,6 +73,7 @@ public:
     void setVolume(float volume);                    // 0.0 - 1.0
     void setCrosstalk(float amount);                 // 0.0 - 1.0
     void setTransientMs(float ms);                   // Attack time in ms
+    void setKeyClickLevel(float level);              // 0.0 - 1.0 (0 = silent)
 
     // Percussion controls (simplified port of the monolith's perc_envelope)
     void setPercussionHarmonic(PercussionHarmonic harmonic);
@@ -175,6 +178,16 @@ private:
     std::array<bool, NUM_NOTES> heldNotes_{};
     int heldNoteCount_ = 0;
 
+    // Key-click retrigger debounce (per note, in samples; -1 = none). A
+    // virtual keyboard's auto-repeat sends note-off/note-on pairs a block
+    // apart while a key is held; without this, every pair restacks a click.
+    // A same-key release+repress inside CLICK_DEBOUNCE_MS is not a human
+    // gesture, so it fires no click (the note gate itself is unaffected).
+    static constexpr double CLICK_DEBOUNCE_MS = 25.0;
+    std::array<int64_t, NUM_NOTES> noteOnSample_{};
+    std::array<int64_t, NUM_NOTES> noteOffSample_{};
+    int64_t samplePosition_ = 0;  // frames rendered so far (event timestamps)
+
     //========================================================================
     // Percussion State (simplified port of perc_envelope)
     //========================================================================
@@ -275,6 +288,7 @@ private:
     //========================================================================
     leslie_simulator* leslie_;
     reverb* reverb_;
+    KeyClick keyClick_;  // key-start/release contact click, before Leslie
 
     //========================================================================
     // Temporary Buffers (pre-allocated)

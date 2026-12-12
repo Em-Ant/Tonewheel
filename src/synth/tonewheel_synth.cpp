@@ -23,7 +23,8 @@ TonewheelSynth::TonewheelSynth(double sampleRate, size_t maxBlockSize)
     , maxBlockSize_(maxBlockSize)
     , tremulantPhase_(0.0)
     , leslie_(nullptr)
-    , reverb_(nullptr) {
+    , reverb_(nullptr)
+    , keyClick_(sampleRate) {
 
     // Initialize arrays
     wheelPhase_.fill(0.0);
@@ -32,6 +33,8 @@ TonewheelSynth::TonewheelSynth(double sampleRate, size_t maxBlockSize)
     wheelTransientCounter_.fill(0);
     wheelLevelStep_.fill(0.0);
     heldNotes_.fill(false);
+    noteOnSample_.fill(-1);
+    noteOffSample_.fill(-1);
     percTargetLevel_.fill(0.0f);
     percLevel_.fill(0.0f);
     percLevelStep_.fill(0.0);
@@ -321,6 +324,10 @@ void TonewheelSynth::setTransientMs(float ms) {
     params_.transientMs.store(std::max(0.1f, ms));
 }
 
+void TonewheelSynth::setKeyClickLevel(float level) {
+    keyClick_.setLevel(level);
+}
+
 void TonewheelSynth::setPercussionHarmonic(PercussionHarmonic harmonic) {
     int bar = -1;
     if (harmonic == PercussionHarmonic::Second) bar = PERC_BAR_SECOND;
@@ -389,7 +396,8 @@ void TonewheelSynth::setSampleRate(double sampleRate) {
     sampleRate_ = sampleRate;
     phaseIncrement_ = static_cast<double>(TABLE_SIZE) / sampleRate_;
     tremulantIncrement_ = static_cast<double>(TREM_SIZE) / sampleRate_;
-    
+    keyClick_.setSampleRate(sampleRate);
+
     // Update transient calculations
     int trans = static_cast<int>(std::ceil(params_.transientMs.load() * sampleRate_ / (maxBlockSize_ * 1000.0f)));
     comp_.transientSamples = static_cast<int>(std::ceil((comp_.transientMs * sampleRate_) / (maxBlockSize_ * 1000.0f)));
@@ -404,7 +412,11 @@ void TonewheelSynth::reset() {
     wheelTransientCounter_.fill(0);
     heldNotes_.fill(false);
     heldNoteCount_ = 0;
+    noteOnSample_.fill(-1);
+    noteOffSample_.fill(-1);
+    samplePosition_ = 0;
     resetPercussion();
+    keyClick_.reset();
     tremulantPhase_ = 0.0;
     comp_.level = 1.0f;
     comp_.counter = 0;
@@ -446,12 +458,27 @@ void TonewheelSynth::processNoteEvent(const NoteEvent& event) {
     if (note < 0 || note >= NUM_NOTES) return;
     
     int trans = static_cast<int>(std::ceil(params_.transientMs.load() * sampleRate_ / (maxBlockSize_ * 1000.0f)));
-    
+    const int64_t debounceSamples = std::max<int64_t>(
+        1, static_cast<int64_t>(CLICK_DEBOUNCE_MS / 1000.0 * sampleRate_));
+
     if (event.type == NoteEvent::NoteOn) {
-        if (heldNotes_[note]) return;  // Already playing
+        if (heldNotes_[note]) return;  // Already playing (also rejects auto-repeat)
         const bool wasEmpty = (heldNoteCount_ == 0);
         heldNotes_[note] = true;
         ++heldNoteCount_;
+        // Contact click on the event, like percussion below: it renders from
+        // the first sample of the next block. Independent of drawbars and
+        // MIDI velocity -- a Hammond contact closes the same way every time;
+        // the per-trigger randomization in KeyClick supplies the nuance.
+        // Debounced: a same-key repress within CLICK_DEBOUNCE_MS of its
+        // release is a virtual keyboard's auto-repeat off/on pair, not a
+        // new key press, so it must not restack a click.
+        if (noteOffSample_[note] < 0 ||
+            samplePosition_ - noteOffSample_[note] >= debounceSamples) {
+            keyClick_.trigger(false);
+        }
+        noteOffSample_[note] = -1;
+        noteOnSample_[note] = samplePosition_;
         // Fire percussion here, on the event, not in the block tick: the
         // tick would burn a whole block (up to ~23 ms at large buffers)
         // before the attack even starts, detaching the pluck from the key.
@@ -469,6 +496,14 @@ void TonewheelSynth::processNoteEvent(const NoteEvent& event) {
         if (heldNotes_[note]) {
             heldNotes_[note] = false;
             --heldNoteCount_;
+            // Softer key-release tick, unless the note was held only briefly:
+            // that is the off half of an auto-repeat pair (see NoteOn).
+            if (noteOnSample_[note] < 0 ||
+                samplePosition_ - noteOnSample_[note] >= debounceSamples) {
+                keyClick_.trigger(true);
+            }
+            noteOnSample_[note] = -1;
+            noteOffSample_[note] = samplePosition_;
         }
     }
 
@@ -757,9 +792,13 @@ float TonewheelSynth::generateSample() {
     
     // Apply compressor level
     comp_.level += comp_.step;
-    
-    // Final output with volume
-    sample *= normalizedVolume_ * comp_.level * (1.0f + trem);
+
+    // Final output with volume. The key click shares the volume/comp gain
+    // staging (so -V controls it and chords stay gain-managed) but not the
+    // tremulant modulation, which would wobble a 3 ms burst by vibrato phase.
+    const float gainScale = normalizedVolume_ * comp_.level;
+    sample *= gainScale * (1.0f + trem);
+    sample += keyClick_.nextSample() * gainScale;
     
     return static_cast<float>(sample);
 }
@@ -848,6 +887,9 @@ void TonewheelSynth::process(float* output, size_t frames) {
     
     // Process through effects chain (Leslie + Reverb)
     processEffects(output, frames);
+
+    // Events are timestamped against rendered frames (click debounce).
+    samplePosition_ += static_cast<int64_t>(frames);
 }
 
 } // namespace tonewheel

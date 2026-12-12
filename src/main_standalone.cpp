@@ -39,6 +39,7 @@ struct Config {
     float tremulantFreq = 3.0f;
     float crosstalk = 0.05f;
     float transientMs = 2.0f;
+    float keyClickLevel = KeyClick::DEFAULT_LEVEL;
     int percussionHarmonic = 0;   // 0=off, 2=2nd harmonic, 3=3rd harmonic
     bool percFast = false;
     bool percSoft = false;
@@ -65,6 +66,7 @@ void printUsage(const char* programName) {
               << " -t, --tremulant_level <0-100>  Tremulant depth (percent)\n"
               << " -f, --tremulant_frequency <Hz> Tremulant speed\n"
               << " -x, --xtalk <0-100>            Crosstalk level (percent)\n"
+              << " -K, --key_click <0-100>        Key click level (percent, 0=off)\n"
               << " -T, --reverb_time <0-1>        Reverb room size\n"
               << " -r, --reverb_damping <0-1>     Reverb damping\n"
               << " -D, --reverb_dry <0-1>         Reverb dry level\n"
@@ -92,6 +94,7 @@ int parseArguments(int argc, char** argv) {
         {"tremulant_frequency", 1, NULL, 'f'},
         {"tremulant_freq", 1, NULL, 'f'},
         {"xtalk", 1, NULL, 'x'},
+        {"key_click", 1, NULL, 'K'},
         {"reverb_time", 1, NULL, 'T'},
         {"reverb_damping", 1, NULL, 'r'},
         {"reverb_dry", 1, NULL, 'D'},
@@ -110,7 +113,7 @@ int parseArguments(int argc, char** argv) {
     };
     
     int c;
-    while ((c = getopt_long(argc, argv, "s:b:d:V:c:t:f:x:T:r:D:W:l:LP:FShM:A:", opts, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "s:b:d:V:c:t:f:x:K:T:r:D:W:l:LP:FShM:A:", opts, NULL)) != -1) {
         switch (c) {
             case 's':
                 g_config.sampleRate = static_cast<unsigned int>(atoi(optarg));
@@ -139,6 +142,9 @@ int parseArguments(int argc, char** argv) {
                 break;
             case 'x':
                 g_config.crosstalk = atoi(optarg) / 100.0f;
+                break;
+            case 'K':
+                g_config.keyClickLevel = atoi(optarg) / 100.0f;
                 break;
             case 'T':
                 g_config.reverbRoom = atof(optarg);
@@ -206,6 +212,7 @@ void configureSynth(TonewheelSynth& synth) {
     synth.setTremulantFrequency(g_config.tremulantFreq);
     synth.setCrosstalk(g_config.crosstalk);
     synth.setTransientMs(g_config.transientMs);
+    synth.setKeyClickLevel(g_config.keyClickLevel);
 
     // Percussion (simplified port of the monolith's perc_envelope)
     synth.setPercussionHarmonic(

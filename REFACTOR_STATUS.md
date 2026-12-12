@@ -121,6 +121,20 @@ monolith's `-P/-F/-S` percussion flags restored. Exit code:
       amplitude after short all-keys-up gaps. Not ported (simplified
       behavior, by choice): fast-decay +50 % loudness compensation and
       normal-mode sustained attenuation.
+- [x] **Key click** — `src/synth/key_click.{h,cpp}`: per-key-press bursts of
+      band-passed (900–1500 Hz HP / 4.5–7 kHz LP one-poles) white noise with
+      an exponential envelope (τ ≈ 0.55–1.15 ms), generated on the fly by a
+      16-voice round-robin pool (no noise buffer/sample to loop-seam or
+      resample). Gain, τ, cutoffs and a ≤0.4 ms onset smear are randomized
+      per trigger; note-off fires a softer (×0.35), shorter tick. Inserted
+      in `generateSample()` under the shared volume/compressor gain but not
+      the tremulant. `setKeyClickLevel(0..1)`, CLI `-K/--key_click 0-100`
+      (default 20; 35 measured in the harness below was judged too loud by
+      ear). Independent of drawbars and MIDI velocity, like the
+      contacts themselves. A per-note 25 ms debounce stops a virtual
+      keyboard's rapid off/on pairs from restacking clicks; the note gate
+      itself is unaffected. Duplicate note-ons (auto-repeat without an
+      intervening note-off) were already rejected by the held-note guard.
 - [x] **Polyphony cap removed** — held notes are a fixed `bool[61]` gate
       (all wheels run continuously, so notes are only gates; the old
       16-note list silently dropped the 17th note).
@@ -259,8 +273,37 @@ Offline harnesses in `/tmp/opencode/` (`perc_test.cpp`, `perc_trigger.cpp`,
 - User listening check on the new percussion/attack/retrigger behavior
   still pending.
 
+### Key-click round (2026-12-12)
+
+Offline harness in `/tmp/opencode/keyclick_test.cpp` (unit + integration):
+
+- Unit (`KeyClick` @44100, level 1): avg burst peak 2.40 pre-scale units,
+  RMS decays to inaudible by ~8 ms and exactly 0 by 15 ms; successive
+  bursts all differ; release bursts average ~31 % of note-on RMS; finite
+  at 8 kHz (cutoffs clamped below Nyquist).
+- Integration (jazz registration, dry chain): at the then-default level
+  (0.35) the click peaks at 0.051 vs the note's 0.183 steady peak (0.28);
+  release click peaks at 0.35× the note-on click. Through the default
+  Leslie + very wet reverb chain the ratio is 0.14 (the chain attenuates
+  and smears transients generally; the click is not lost).
+- 10-note chord at level 1: finite, overall peak unchanged (1.34, set by
+  the organ chord itself, click off = 1.35). Duplicate note-on render is
+  bit-identical to the single-trigger render. ASan/UBSan clean.
+- User listening check on click timbre/level still pending; tune with
+  `-K` (constants in `key_click.cpp`: band, τ jitter, `MAX_GAIN`).
+- Follow-up: user heard the 0.35 default as too loud and clicks repeating
+  (suspected virtual-keyboard auto-repeat / reverb). Default lowered to
+  0.20 (harness ratio now 0.159) and a per-note 25 ms retrigger debounce
+  added: a same-key off/on pair inside 25 ms fires neither the release
+  nor the repress click (verified: rapid off/on diff peak exactly 0;
+  held+gap of ~87 ms each fires both). `-K 0` remains the off switch.
+  If repeats persist at `-K 0`, they are not the click voice — test with
+  reverb wet at 0 (`-W 0 -D 1`) to isolate the reverb next.
+
 ## Git state
 
-Everything above is committed (`CMakeLists.txt`, `src/main_standalone.cpp`,
-`src/synth/tonewheel_synth.{h,cpp}`, this file). Offline verification
-harnesses live outside the tree in `/tmp/opencode/` and are not committed.
+Everything above except the key-click round is committed (`CMakeLists.txt`,
+`src/main_standalone.cpp`, `src/synth/tonewheel_synth.{h,cpp}`, this file);
+the key-click files (`src/synth/key_click.{h,cpp}` plus its wiring) are
+uncommitted on top. Offline verification harnesses live outside the tree
+in `/tmp/opencode/` and are not committed.
