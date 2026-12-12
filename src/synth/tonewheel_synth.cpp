@@ -21,22 +21,25 @@ namespace tonewheel {
 TonewheelSynth::TonewheelSynth(double sampleRate, size_t maxBlockSize)
     : sampleRate_(sampleRate)
     , maxBlockSize_(maxBlockSize)
-    , numActiveNotes_(0)
     , tremulantPhase_(0.0)
     , leslie_(nullptr)
     , reverb_(nullptr) {
-    
+
     // Initialize arrays
     wheelPhase_.fill(0.0);
     wheelLevel_.fill(0.0);
     wheelTargetLevel_.fill(0.0);
     wheelTransientCounter_.fill(0);
     wheelLevelStep_.fill(0.0);
-    activeNotes_.fill(-1);
-    
+    heldNotes_.fill(false);
+    percTargetLevel_.fill(0.0f);
+    percLevel_.fill(0.0f);
+    percLevelStep_.fill(0.0);
+
     // Calculate increments
     phaseIncrement_ = static_cast<double>(TABLE_SIZE) / sampleRate_;
     tremulantIncrement_ = static_cast<double>(TREM_SIZE) / sampleRate_;
+    recomputePercussionSlopes();
     
     // Initialize all subsystems
     initializeTables();
@@ -318,6 +321,21 @@ void TonewheelSynth::setTransientMs(float ms) {
     params_.transientMs.store(std::max(0.1f, ms));
 }
 
+void TonewheelSynth::setPercussionHarmonic(PercussionHarmonic harmonic) {
+    int bar = -1;
+    if (harmonic == PercussionHarmonic::Second) bar = PERC_BAR_SECOND;
+    else if (harmonic == PercussionHarmonic::Third) bar = PERC_BAR_THIRD;
+    percParams_.harmonic.store(bar);
+}
+
+void TonewheelSynth::setPercussionFast(bool fast) {
+    percParams_.fast.store(fast);
+}
+
+void TonewheelSynth::setPercussionSoft(bool soft) {
+    percParams_.gain.store(soft ? PERC_GAIN_SOFT : PERC_GAIN_NORMAL);
+}
+
 void TonewheelSynth::setLeslieEnabled(bool enabled) {
     leslieParams_.enabled.store(enabled);
 }
@@ -375,6 +393,7 @@ void TonewheelSynth::setSampleRate(double sampleRate) {
     // Update transient calculations
     int trans = static_cast<int>(std::ceil(params_.transientMs.load() * sampleRate_ / (maxBlockSize_ * 1000.0f)));
     comp_.transientSamples = static_cast<int>(std::ceil((comp_.transientMs * sampleRate_) / (maxBlockSize_ * 1000.0f)));
+    recomputePercussionSlopes();
 }
 
 void TonewheelSynth::reset() {
@@ -383,8 +402,9 @@ void TonewheelSynth::reset() {
     wheelLevel_.fill(0.0);
     wheelTargetLevel_.fill(0.0);
     wheelTransientCounter_.fill(0);
-    numActiveNotes_ = 0;
-    activeNotes_.fill(-1);
+    heldNotes_.fill(false);
+    heldNoteCount_ = 0;
+    resetPercussion();
     tremulantPhase_ = 0.0;
     comp_.level = 1.0f;
     comp_.counter = 0;
@@ -428,44 +448,36 @@ void TonewheelSynth::processNoteEvent(const NoteEvent& event) {
     int trans = static_cast<int>(std::ceil(params_.transientMs.load() * sampleRate_ / (maxBlockSize_ * 1000.0f)));
     
     if (event.type == NoteEvent::NoteOn) {
-        // Check if note already active
-        for (int i = 0; i < numActiveNotes_; ++i) {
-            if (activeNotes_[i] == note) return;  // Already playing
-        }
-        
-        // Add to active notes if space available
-        if (numActiveNotes_ < MAX_ACTIVE_NOTES) {
-            activeNotes_[numActiveNotes_++] = note;
-        }
-        
-        // Set transient counters for attack
-        for (int bar = 0; bar < NUM_DRAWBARS; ++bar) {
-            short wheelIdx = wireMatrix_[note * NUM_DRAWBARS + bar] - 1;
-            short xtalkIdx = crosstalkMap_[wheelIdx];
-            wheelTransientCounter_[wheelIdx] = trans;
-            wheelTransientCounter_[xtalkIdx] = trans;
+        if (heldNotes_[note]) return;  // Already playing
+        const bool wasEmpty = (heldNoteCount_ == 0);
+        heldNotes_[note] = true;
+        ++heldNoteCount_;
+        // Fire percussion here, on the event, not in the block tick: the
+        // tick would burn a whole block (up to ~23 ms at large buffers)
+        // before the attack even starts, detaching the pluck from the key.
+        if (wasEmpty && percParams_.harmonic.load() >= 0) {
+            percEnv_.stage = PercussionEnvelope::Stage::Attack;
+            percEnv_.level = 0.0f;
+            // Ping amplitude scales with how long the keyboard was empty
+            // (capacitor recharge, tau ~34 ms): a 3 ms gap left by a virtual
+            // keyboard's auto-repeat off/on pair fires at ~8 % amplitude,
+            // not a full looping pluck.
+            percEnv_.triggerScale = percEnv_.recharge;
+            percEnv_.recharge = 0.0f;
         }
     } else {  // NoteOff
-        // Find and remove note
-        for (int i = 0; i < numActiveNotes_; ++i) {
-            if (activeNotes_[i] == note) {
-                // Shift remaining notes down
-                for (int j = i; j < numActiveNotes_ - 1; ++j) {
-                    activeNotes_[j] = activeNotes_[j + 1];
-                }
-                numActiveNotes_--;
-                activeNotes_[numActiveNotes_] = -1;
-                break;
-            }
+        if (heldNotes_[note]) {
+            heldNotes_[note] = false;
+            --heldNoteCount_;
         }
-        
-        // Set transient counters for release
-        for (int bar = 0; bar < NUM_DRAWBARS; ++bar) {
-            short wheelIdx = wireMatrix_[note * NUM_DRAWBARS + bar] - 1;
-            short xtalkIdx = crosstalkMap_[wheelIdx];
-            wheelTransientCounter_[wheelIdx] = trans;
-            wheelTransientCounter_[xtalkIdx] = trans;
-        }
+    }
+
+    // Set transient counters for attack/release click suppression
+    for (int bar = 0; bar < NUM_DRAWBARS; ++bar) {
+        short wheelIdx = wireMatrix_[note * NUM_DRAWBARS + bar] - 1;
+        short xtalkIdx = crosstalkMap_[wheelIdx];
+        wheelTransientCounter_[wheelIdx] = trans;
+        wheelTransientCounter_[xtalkIdx] = trans;
     }
     
     // Recalculate target levels
@@ -477,6 +489,14 @@ void TonewheelSynth::processNoteEvent(const NoteEvent& event) {
 //========================================================================
 
 void TonewheelSynth::updateParameterSmoothing() {
+    // Resolve percussion parameters on the audio thread (bar, gain, slopes)
+    percParams_.bar = percParams_.harmonic.load();
+    float percGainTarget = percParams_.gain.load();
+    percParams_.gainSmoothed += (percGainTarget - percParams_.gainSmoothed) / SMOOTHING_SAMPLES;
+    if (percParams_.fast.load() != percParams_.fastApplied) {
+        recomputePercussionSlopes();
+    }
+
     // Linear interpolation towards target values
     float smoothing = 1.0f / SMOOTHING_SAMPLES;
     
@@ -504,17 +524,119 @@ void TonewheelSynth::updateParameterSmoothing() {
     normalizedVolume_ = params_.volumeSmoothed / (9.0f * volumeCoeff_);
 }
 
+void TonewheelSynth::recomputePercussionSlopes() {
+    const double sr = (sampleRate_ > 0.0) ? sampleRate_ : 44100.0;
+    const bool fast = percParams_.fast.load();
+    percParams_.fastApplied = fast;
+
+    const double decaySec = (fast ? PERC_DECAY_FAST_MS : PERC_DECAY_SLOW_MS) / 1000.0;
+    const double sustainDecaySec =
+        (fast ? PERC_SUSTAIN_DECAY_FAST_MS : PERC_SUSTAIN_DECAY_SLOW_MS) / 1000.0;
+    percAttackRate_ = 1.0 / ((PERC_ATTACK_MS / 1000.0) * sr);
+    percDecayRate_ = (1.0 - PERC_SUSTAIN_LEVEL) / (decaySec * sr);
+    percSustainDecayRate_ = PERC_SUSTAIN_LEVEL / (sustainDecaySec * sr);
+}
+
+void TonewheelSynth::resetPercussion() {
+    percEnv_.stage = PercussionEnvelope::Stage::Idle;
+    percEnv_.level = 0.0f;
+    percEnv_.recharge = 1.0f;
+    percEnv_.triggerScale = 1.0f;
+    percTargetLevel_.fill(0.0f);
+    percLevel_.fill(0.0f);
+    percLevelStep_.fill(0.0);
+}
+
+void TonewheelSynth::tickPercussion(size_t frames) {
+    if (frames == 0) return;
+
+    // Single-trigger latch, as in the monolith's perc_envelope: the ping
+    // fires once per fresh attack (from processNoteEvent) and the
+    // capacitor only recharges while every key is released. Recharge is
+    // exponential with tau = PERC_RECHARGE_MS toward full, so a gap of
+    // one block restores only ~8 % of the next ping's amplitude.
+    if (percParams_.bar < 0 || heldNoteCount_ == 0) {
+        percEnv_.stage = PercussionEnvelope::Stage::Idle;
+        percEnv_.level = 0.0f;
+        const double tauSamples =
+            std::max(1.0, PERC_RECHARGE_MS / 1000.0 * (sampleRate_ > 0.0 ? sampleRate_ : 44100.0));
+        const double f = 1.0 - std::exp(-static_cast<double>(frames) / tauSamples);
+        percEnv_.recharge += static_cast<float>((1.0 - percEnv_.recharge) * f);
+        return;
+    }
+
+    const float n = static_cast<float>(frames);
+    switch (percEnv_.stage) {
+        case PercussionEnvelope::Stage::Idle:
+            break;  // triggering happens in processNoteEvent(), not here
+        case PercussionEnvelope::Stage::Attack:
+            percEnv_.level += static_cast<float>(percAttackRate_ * n);
+            if (percEnv_.level >= 1.0f) {
+                percEnv_.level = 1.0f;
+                percEnv_.stage = PercussionEnvelope::Stage::Decay;
+            }
+            break;
+        case PercussionEnvelope::Stage::Decay:
+            percEnv_.level -= static_cast<float>(percDecayRate_ * n);
+            if (percEnv_.level <= PERC_SUSTAIN_LEVEL) {
+                percEnv_.level = PERC_SUSTAIN_LEVEL;
+                percEnv_.stage = PercussionEnvelope::Stage::SustainDecay;
+            }
+            break;
+        case PercussionEnvelope::Stage::SustainDecay:
+            percEnv_.level -= static_cast<float>(percSustainDecayRate_ * n);
+            if (percEnv_.level <= 0.0f) {
+                percEnv_.level = 0.0f;
+                percEnv_.stage = PercussionEnvelope::Stage::Idle;
+            }
+            break;
+    }
+}
+
+void TonewheelSynth::updatePercussionTargets(size_t frames) {
+    percTargetLevel_.fill(0.0f);
+
+    if (percParams_.bar >= 0 && percEnv_.level > 0.0f) {
+        // Additive ping on the selected harmonic wheel of every held note,
+        // independent of that drawbar's setting (monolith behavior).
+        const float amp = percParams_.gainSmoothed * percEnv_.level * percEnv_.triggerScale;
+        for (int note = 0; note < NUM_NOTES; ++note) {
+            if (!heldNotes_[note]) continue;
+            short wheelIndex = wireMatrix_[note * NUM_DRAWBARS + percParams_.bar] - 1;
+            percTargetLevel_[wheelIndex] += amp;
+            percTargetLevel_[crosstalkMap_[wheelIndex]] +=
+                0.1f * params_.crosstalkSmoothed * amp;
+        }
+    }
+
+    // Linear ramp to target over at most ~3 ms (as the monolith's one-block
+    // wheel step at its fixed small buffer), so the ping is not smeared by
+    // the normal wheels' transient smoothing nor delayed by a whole large
+    // block. generateSample() clamps overshoot when frames > ramp.
+    if (frames > 0) {
+        const double rampSamples =
+            std::min<double>(static_cast<double>(frames),
+                             std::max(1.0, sampleRate_ * 0.003));
+        for (int i = 0; i < NUM_TONEWHEELS; ++i) {
+            percLevelStep_[i] = (percTargetLevel_[i] - percLevel_[i]) / rampSamples;
+        }
+    }
+}
+
 void TonewheelSynth::setTargetLevels() {
     // Reset all target levels to 0
     for (int i = 0; i < NUM_TONEWHEELS; ++i) {
         wheelTargetLevel_[i] = 0.0f;
     }
     
-    // Sum contributions from all active notes
-    for (int idx = 0; idx < numActiveNotes_; ++idx) {
-        int note = activeNotes_[idx];
-        if (note >= 0 && note < NUM_NOTES) {
+    // Sum contributions from all held notes
+    for (int note = 0; note < NUM_NOTES; ++note) {
+        if (heldNotes_[note]) {
             for (int bar = 0; bar < NUM_DRAWBARS; ++bar) {
+                // While percussion is on, the 1' drawbar is disconnected in
+                // the hardware (its busbar keys the percussion amplifier);
+                // the monolith mirrored this with drawbars[8] = 0.
+                if (bar == PERC_MUTED_BAR && percParams_.bar >= 0) continue;
                 short wheelIndex = wireMatrix_[note * NUM_DRAWBARS + bar] - 1;  // 0-based
                 short xtalkWheel = crosstalkMap_[wheelIndex];
 
@@ -530,26 +652,27 @@ void TonewheelSynth::setTargetLevels() {
         }
     }
     
-    // Calculate estimated RMS for compressor
+    // Calculate estimated RMS for compressor (normal + percussion targets,
+    // so the compressor sees the attack peak instead of clipping it)
     float estimatedRms = 0.0f;
     for (int i = 0; i < NUM_TONEWHEELS; ++i) {
-        estimatedRms += wheelTargetLevel_[i] * wheelTargetLevel_[i];
+        float total = wheelTargetLevel_[i] + percTargetLevel_[i];
+        estimatedRms += total * total;
     }
     estimatedRms = std::sqrt(estimatedRms) * volumeCoeff_ / 9.0f;
     applyCompression(estimatedRms);
 }
 
 void TonewheelSynth::setLevelSteps() {
-    int trans = static_cast<int>(std::ceil(params_.transientMs.load() * sampleRate_ / (maxBlockSize_ * 1000.0f)));
-    if (trans < 1) trans = 1;
-
     // Recompute the step from the current target every block (as the
     // original set_level_steps() did). Gating this on the transient
     // counter froze wheel levels after the attack window, so drawbar
-    // changes on a held note never reached the output. Recomputing
-    // moves levels 1/trans of the remaining distance per block:
-    // a transient_ms attack/release that also tracks drawbar changes.
-    double denom = static_cast<double>(maxBlockSize_) * trans;
+    // changes on a held note never reached the output. The step moves
+    // levels toward target with a time constant of transientMs samples
+    // (fractional, not quantized to whole blocks: a real Hammond contact
+    // settles in a few ms, and at large buffers block quantization alone
+    // would inflate that to tens of ms -- the "churchy swell" feel).
+    double denom = std::max(1.0, params_.transientMs.load() * sampleRate_ / 1000.0);
     for (int i = 0; i < NUM_TONEWHEELS; ++i) {
         wheelLevelStep_[i] = (wheelTargetLevel_[i] - wheelLevel_[i]) / denom;
         if (wheelTransientCounter_[i] > 0) {
@@ -599,10 +722,16 @@ void TonewheelSynth::applyCompression(float estimatedRms) {
 float TonewheelSynth::generateSample() {
     double sample = 0.0;
     
-    // Mix all 91 tonewheels
+    // Mix all 91 tonewheels (normal drawbar level + additive percussion)
     for (int wheel = 0; wheel < NUM_TONEWHEELS; ++wheel) {
         wheelLevel_[wheel] += static_cast<float>(wheelLevelStep_[wheel]);
-        sample += wheelLevel_[wheel] * getSineValue(wheelPhase_[wheel]);
+        percLevel_[wheel] += static_cast<float>(percLevelStep_[wheel]);
+        // Clamp: with ramp < frames the constant step would overshoot target
+        if (percLevelStep_[wheel] > 0.0 && percLevel_[wheel] > percTargetLevel_[wheel])
+            percLevel_[wheel] = percTargetLevel_[wheel];
+        else if (percLevelStep_[wheel] < 0.0 && percLevel_[wheel] < percTargetLevel_[wheel])
+            percLevel_[wheel] = percTargetLevel_[wheel];
+        sample += (wheelLevel_[wheel] + percLevel_[wheel]) * getSineValue(wheelPhase_[wheel]);
         wheelPhase_[wheel] += wheelFrequency_[wheel] * phaseIncrement_;
         if (wheelPhase_[wheel] >= TABLE_SIZE) {
             wheelPhase_[wheel] -= TABLE_SIZE;
@@ -699,9 +828,13 @@ void TonewheelSynth::process(float* output, size_t frames) {
         leslieBufferR_.resize(frames);
     }
 
-    // Update parameter smoothing
+    // Update parameter smoothing (also resolves percussion bar/gain/slopes)
     updateParameterSmoothing();
-    
+
+    // Advance the percussion envelope once per block, then its wheel targets
+    tickPercussion(frames);
+    updatePercussionTargets(frames);
+
     // Calculate target levels from active notes
     setTargetLevels();
     

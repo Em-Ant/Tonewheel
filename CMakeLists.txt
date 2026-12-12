@@ -35,8 +35,10 @@ add_executable(tonewheel_old
 
 target_link_libraries(tonewheel_old rtaudio rtmidi pthread asound)
 
+# Default run uses the classic Hammond jazz registration 888000000
+# (16', 5 1/3' and 8' drawbars full out, upper harmonics off).
 add_custom_target(run
-    COMMAND tonewheel -M2 -A2
+    COMMAND tonewheel -M2 -A2 -d 888000000
     DEPENDS tonewheel
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
 )

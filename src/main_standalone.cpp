@@ -38,7 +38,10 @@ struct Config {
     float tremulantLevel = 0.3f;
     float tremulantFreq = 3.0f;
     float crosstalk = 0.05f;
-    float transientMs = 8.0f;
+    float transientMs = 2.0f;
+    int percussionHarmonic = 0;   // 0=off, 2=2nd harmonic, 3=3rd harmonic
+    bool percFast = false;
+    bool percSoft = false;
     
     // Effects (defaults preserved from the original tonewheel.cpp)
     double reverbRoom = 0.84;
@@ -69,6 +72,9 @@ void printUsage(const char* programName) {
               << " --no_leslie, -L                Disable Leslie simulator\n"
               << " -l, --leslie_speed <1|2>       Leslie initial speed (1=slow, 2=fast)\n"
               << " --leslie_width <0-1>           Leslie stereo width\n"
+              << " -P, --percussion <0|2|3>       Percussion harmonic (0=off, 2=2nd, 3=3rd)\n"
+              << " -F, --percussion_fast          Percussion fast decay\n"
+              << " -S, --percussion_soft          Percussion soft volume\n"
               << " -M, --midi_device <num>        MIDI input device\n"
               << " -A, --audio_device <num>       Audio output device\n"
               << " -h, --help                     Show this help\n\n";
@@ -94,6 +100,9 @@ int parseArguments(int argc, char** argv) {
         {"leslie_width", 1, NULL, 2},
         {"leslie_speed", 1, NULL, 'l'},
         {"leslie_disable", 0, NULL, 'L'},
+        {"percussion", 1, NULL, 'P'},
+        {"percussion_fast", 0, NULL, 'F'},
+        {"percussion_soft", 0, NULL, 'S'},
         {"midi_device", 1, NULL, 'M'},
         {"audio_device", 1, NULL, 'A'},
         {"help", 0, NULL, 'h'},
@@ -101,7 +110,7 @@ int parseArguments(int argc, char** argv) {
     };
     
     int c;
-    while ((c = getopt_long(argc, argv, "s:b:d:V:c:t:f:x:T:r:D:W:l:LhM:A:", opts, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "s:b:d:V:c:t:f:x:T:r:D:W:l:LP:FShM:A:", opts, NULL)) != -1) {
         switch (c) {
             case 's':
                 g_config.sampleRate = static_cast<unsigned int>(atoi(optarg));
@@ -155,6 +164,18 @@ int parseArguments(int argc, char** argv) {
             case 'L':  // --leslie_disable (original CLI)
                 g_config.leslieEnabled = false;
                 break;
+            case 'P':  // --percussion (original CLI: 2 = 2nd harm, 3 = 3rd harm)
+                {
+                    int v = atoi(optarg);
+                    g_config.percussionHarmonic = (v == 2 || v == 3) ? v : 0;
+                }
+                break;
+            case 'F':  // --percussion_fast (original CLI)
+                g_config.percFast = true;
+                break;
+            case 'S':  // --percussion_soft (original CLI)
+                g_config.percSoft = true;
+                break;
             case 'M':
                 g_config.midiPort = static_cast<unsigned int>(atoi(optarg));
                 break;
@@ -185,6 +206,14 @@ void configureSynth(TonewheelSynth& synth) {
     synth.setTremulantFrequency(g_config.tremulantFreq);
     synth.setCrosstalk(g_config.crosstalk);
     synth.setTransientMs(g_config.transientMs);
+
+    // Percussion (simplified port of the monolith's perc_envelope)
+    synth.setPercussionHarmonic(
+        g_config.percussionHarmonic == 2 ? PercussionHarmonic::Second :
+        g_config.percussionHarmonic == 3 ? PercussionHarmonic::Third :
+                                           PercussionHarmonic::Off);
+    synth.setPercussionFast(g_config.percFast);
+    synth.setPercussionSoft(g_config.percSoft);
     
     // Set effects
     synth.setLeslieEnabled(g_config.leslieEnabled);

@@ -32,6 +32,10 @@ struct MidiMessage {
     int getVelocity() const { return data.size() >= 3 ? data[2] : 0; }
 };
 
+// Percussion harmonic selection (B-3 style touch-response percussion):
+// the decaying ping is taken from the 2nd or 3rd harmonic of each held note.
+enum class PercussionHarmonic { Off, Second, Third };
+
 // Note event for internal processing
 struct NoteEvent {
     enum Type { NoteOn, NoteOff } type;
@@ -67,6 +71,11 @@ public:
     void setVolume(float volume);                    // 0.0 - 1.0
     void setCrosstalk(float amount);                 // 0.0 - 1.0
     void setTransientMs(float ms);                   // Attack time in ms
+
+    // Percussion controls (simplified port of the monolith's perc_envelope)
+    void setPercussionHarmonic(PercussionHarmonic harmonic);
+    void setPercussionFast(bool fast);               // true=fast decay, false=slow
+    void setPercussionSoft(bool soft);               // true=soft level, false=normal
     
     // Leslie controls
     void setLeslieEnabled(bool enabled);
@@ -94,8 +103,32 @@ private:
     static constexpr int NUM_DRAWBARS = 9;          // 9 drawbars
     static constexpr int NUM_NOTES = 61;            // C2 to C7 (MIDI 36-96)
     static constexpr int CHORUS_WHEELS = 36;        // Number of chorus oscillators
-    static constexpr int MAX_ACTIVE_NOTES = 16;     // Max polyphony
     static constexpr int SMOOTHING_SAMPLES = 64;    // Parameter smoothing length
+
+    // Percussion envelope segment times. The ratios and structure keep the
+    // monolith's simplified two-segment linear shape, but the absolute times
+    // are retimed from the B-3 AO-28 circuit (C31 = 0.33 uF; slow decay
+    // through R58 = 4.7 Mohm, tau ~= 1.55 s; fast decay through
+    // R57 || R58 ~= 1.14 Mohm, tau ~= 0.38 s). With the grid drifting
+    // +25 V -> ~+15 V cutoff and the cutoff-pot asymptote just below
+    // cutoff, the audible decay ends after ~3.7 s (slow) / ~0.9 s (fast),
+    // crossing the 0.26 level at ~1.73 s / ~0.42 s. The monolith's original
+    // 120/500 ms + 120/600 ms segments were ~3.5x too fast.
+    static constexpr double PERC_ATTACK_MS = 2.0;  // onset dezipper only; hardware onset is immediate
+    static constexpr double PERC_DECAY_FAST_MS = 419.0;
+    static constexpr double PERC_SUSTAIN_DECAY_FAST_MS = 481.0;
+    static constexpr double PERC_DECAY_SLOW_MS = 1732.0;
+    static constexpr double PERC_SUSTAIN_DECAY_SLOW_MS = 1987.0;
+    static constexpr float PERC_SUSTAIN_LEVEL = 0.26f;
+    // Recharge of C31 after all keys are released: (R55+R56) * C31
+    // = (82k + 22k) * 0.33uF ~= 34.3 ms. The next ping's amplitude scales
+    // with 1 - exp(-emptyMs / tau), as in the hardware.
+    static constexpr double PERC_RECHARGE_MS = 34.32;
+    static constexpr float PERC_GAIN_NORMAL = 1.5f;
+    static constexpr float PERC_GAIN_SOFT = 1.0f;
+    static constexpr int PERC_BAR_SECOND = 3;       // drawbar index of 2nd harmonic (4')
+    static constexpr int PERC_BAR_THIRD = 4;        // drawbar index of 3rd harmonic (2 2/3')
+    static constexpr int PERC_MUTED_BAR = 8;        // 1' drawbar, muted while percussion is on
 
     //========================================================================
     // Static Data (initialized once)
@@ -135,10 +168,39 @@ private:
     double tremulantPhase_;
 
     //========================================================================
-    // Active Note Management (replaces std::list<short> keyboard)
+    // Active Note Management: fixed per-key gate for all 61 notes.
+    // (The tonewheels run continuously, so held notes are just gates into
+    // the wire matrix; a compact list with a polyphony cap buys nothing.)
     //========================================================================
-    std::array<int, MAX_ACTIVE_NOTES> activeNotes_;
-    int numActiveNotes_;
+    std::array<bool, NUM_NOTES> heldNotes_{};
+    int heldNoteCount_ = 0;
+
+    //========================================================================
+    // Percussion State (simplified port of perc_envelope)
+    //========================================================================
+    struct PercussionParams {
+        std::atomic<int> harmonic{-1};      // -1 off, else drawbar index (3 or 4)
+        std::atomic<bool> fast{false};
+        std::atomic<float> gain{PERC_GAIN_NORMAL};
+        float gainSmoothed = PERC_GAIN_NORMAL;
+        int bar = -1;                       // resolved per block
+        bool fastApplied = false;           // fast value the slopes were built from
+    } percParams_;
+
+    struct PercussionEnvelope {
+        enum class Stage { Idle, Attack, Decay, SustainDecay };
+        Stage stage = Stage::Idle;
+        float level = 0.0f;
+        float recharge = 1.0f;              // capacitor charge, 0..1 (trig. amp scale)
+        float triggerScale = 1.0f;          // recharge captured at trigger time
+    } percEnv_;
+
+    double percAttackRate_ = 0.0;           // per-sample level slopes
+    double percDecayRate_ = 0.0;
+    double percSustainDecayRate_ = 0.0;
+    std::array<float, NUM_TONEWHEELS> percTargetLevel_{};
+    std::array<float, NUM_TONEWHEELS> percLevel_{};
+    std::array<double, NUM_TONEWHEELS> percLevelStep_{};
 
     //========================================================================
     // Parameters (with atomic storage for thread safety)
@@ -150,7 +212,7 @@ private:
         std::atomic<float> tremulantFreq{3.0f};
         std::atomic<float> volume{0.8f};
         std::atomic<float> crosstalk{0.05f};
-        std::atomic<float> transientMs{8.0f};
+        std::atomic<float> transientMs{2.0f};  // ~2 ms tau: contact-close attack (see setLevelSteps)
         
         // Smoothed values (internal)
         std::array<float, NUM_DRAWBARS> drawbarsSmoothed;
@@ -237,6 +299,10 @@ private:
     // Internal Processing
     //========================================================================
     void updateParameterSmoothing();
+    void recomputePercussionSlopes();
+    void tickPercussion(size_t frames);
+    void updatePercussionTargets(size_t frames);
+    void resetPercussion();
     void setTargetLevels();
     void setLevelSteps();
     float getSineValue(double phase) const;
